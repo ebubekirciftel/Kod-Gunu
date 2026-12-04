@@ -160,7 +160,7 @@
     for (var i = 0; i < extra.length; i++) extra[i].remove();
   }
   function aboutSheetHTML() {
-    return '<div class="modal-bg" id="about-sheet" data-a="closeAboutBg"><div class="modal about-sheet" role="dialog" aria-modal="true" aria-labelledby="about-title" onclick="event.stopPropagation()">' +
+    return '<div class="modal-bg" id="about-sheet" data-a="closeAboutBg"><div class="modal about-sheet" role="dialog" aria-modal="true" aria-labelledby="about-title">' +
       '<div class="about-mark" role="img" aria-label="' + APP + ' simgesi"></div>' +
       '<h3 class="h" id="about-title">' + APP + '</h3>' +
       '<p class="about-ver">sürüm ' + APP_VERSION + '</p>' +
@@ -1477,6 +1477,7 @@
     document.addEventListener('click', function (e) {
       var el = e.target.closest('[data-a]');
       if (!el || el.disabled) return;
+      if (el.dataset.a === 'closeAboutBg' && e.target !== el) return;
       onAction(el.dataset.a, el);
     });
     document.addEventListener('keydown', function (e) {
