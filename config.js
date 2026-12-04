@@ -4,5 +4,6 @@
  */
 self.KOD_CONFIG = {
   startDate: '2026-11-30',
-  version: '1.0.0'
+  appName: 'Kod Günü',   // uygulama adı: değişirse yalnızca burayı (ve manifest.webmanifest/index.html'deki başlığı) değiştir
+  version: '1.1.0'
 };

@@ -2,10 +2,12 @@
 (function () {
   'use strict';
   var C = self.KodCore, P = self.KOD_PUZZLES, CFG = self.KOD_CONFIG;
+  var APP = CFG.appName || 'Kod Günü';              // uygulama adı tek yerden (config.js → appName)
+  var APP_UP = APP.toLocaleUpperCase('tr');
   var STORE_KEY = 'kodgunu.v1';
   var APP_VERSION = CFG.version;
   var START = C.parseISO(CFG.startDate);
-  var DAYS = Math.min(P.klasik.codes.length, P.tersine.puzzles.length);
+  var DAYS = Math.min(P.klasik.codes.length, P.tersine.puzzles.length, P.days || 1e9); // yayınlanmış gün sayısı (arşiv)
   var AY = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
   var GUN = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
   var SYM_NAMES = ['daire', 'kare', 'üçgen', 'baklava', 'yıldız', 'altıgen', 'kalp', 'artı'];
@@ -51,34 +53,161 @@
   var LOGO = '<svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="12" fill="#121A1C"/><rect x=".5" y=".5" width="47" height="47" rx="11.5" fill="none" stroke="rgba(243,247,246,.12)"/><circle cx="16" cy="16" r="6" fill="#FF6B7A"/><rect x="26.5" y="10.5" width="11" height="11" rx="2" fill="#4BA3FF"/><path d="M16 26 22.6 37.4H9.4Z" fill="#FFC44D"/><path d="M32 25.4 38.6 32 32 38.6 25.4 32Z" fill="#B794F6"/></svg>';
 
   /* ---------- Tarih ---------- */
-  function now() { return new Date(); }
-  function todayNum() { return C.localDayNumber(now()); }
+  /* Saat güvenliği: cihaz saati (a) çevrimiçiyken sunucu saatiyle doğrulanır, (b) hiçbir zaman en son görülen günden geriye gitmez.
+   * Böylece saati ileri almak (sunucu doğrular) ya da geri almak (en son gün korunur) oyunu/seriyi bozmaz. Gece yarısı yerel saate göre döner. */
+  var clockOffset = 0;            // ms: yalnızca cihaz saati sunucudan 2 dakikadan fazla saparsa uygulanır
+  function rawNow() { return new Date(Date.now() + clockOffset); }
+  function now() { return rawNow(); }
+  function deviceDay() { return C.localDayNumber(rawNow()); }
+  function todayNum() { var n = deviceDay(); return S && S.maxDay && n < S.maxDay ? S.maxDay : n; }
+  function clockSuspect() { return clockOffset !== 0 || (S.maxDay && deviceDay() < S.maxDay); }
   function todayISO() { return C.isoFromDayNumber(todayNum()); }
   function dayIndex(num) { return num - START; } // 0 = 1. gün
   function fmtDate(num) { var d = new Date(num * 86400000); return d.getUTCDate() + ' ' + AY[d.getUTCMonth()] + ' ' + d.getUTCFullYear(); }
   function fmtShort(num) { var d = new Date(num * 86400000); return String(d.getUTCDate()).padStart(2, '0') + '.' + String(d.getUTCMonth() + 1).padStart(2, '0'); }
   function weekday(num) { return GUN[new Date(num * 86400000).getUTCDay()]; }
-  function msToMidnight() { var n = now(), m = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1); return m - n; }
+  function msToMidnight() { var d = new Date(todayNum() * 86400000), m = new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1); return Math.max(0, m - rawNow()); }
   function fmtCountdown(ms) { var s = Math.max(0, Math.floor(ms / 1000)); var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return [h, m, x].map(function (v) { return String(v).padStart(2, '0'); }).join(':'); }
 
   /* ---------- Kayıt ---------- */
   var memoryStore = null, storageOK = true;
   function freshState() {
     return { v: 1, created: todayISO(), addedAck: false, standalone: false, tutorial: null, tutorialScore: null,
-      mini: null, days: {}, opened: {}, shares: 0, sharedGames: {}, hc: false, seenNoteHint: false };
+      mini: null, days: {}, opened: {}, shares: 0, sharedGames: {}, hc: false, sound: true, haptics: true, maxDay: 0, seenNoteHint: false };
+  }
+  function parseState(raw) {
+    try { var s = raw ? JSON.parse(raw) : null; return s && s.v === 1 ? s : null; } catch (e) { return null; }
   }
   function load() {
     try {
-      var raw = localStorage.getItem(STORE_KEY);
-      if (raw) { var s = JSON.parse(raw); if (s && s.v === 1) return Object.assign(freshState(), s); }
+      var s = parseState(localStorage.getItem(STORE_KEY));
+      if (s) return Object.assign(freshState(), s);
     } catch (e) { storageOK = false; }
     return freshState();
   }
+  /* Aynı anda birden fazla açık örnek olabilir (ör. Brave sekmesi + ana ekran uygulaması; ikisi aynı kaydı paylaşır).
+   * Her örnek kaydı açılışta bir kez okuduğu için, arkada kalan eski bir örnek yazınca diğerinin oyunlarını silerdi.
+   * Bu yüzden yazmadan önce kayıttakini birleştiririz: hiçbir oyun, ilerleme ya da gün kaybolmaz. */
+  function progress(rec) {
+    if (!rec) return -1;
+    return (rec.status && rec.status !== 'playing' ? 1000 : 0) + ((rec.guesses && rec.guesses.length) || (rec.tries && rec.tries.length) || 0);
+  }
+  function mergeFrom(o) {
+    if (!o || o.v !== 1) return false;
+    var changed = false;
+    Object.keys(o.days || {}).forEach(function (iso) {
+      var od = o.days[iso] || {};
+      Object.keys(od).forEach(function (mode) {
+        var mine = S.days[iso] && S.days[iso][mode];
+        if (progress(od[mode]) > progress(mine)) { if (!S.days[iso]) S.days[iso] = {}; S.days[iso][mode] = od[mode]; changed = true; }
+      });
+    });
+    if (progress(o.mini) > progress(S.mini)) { S.mini = o.mini; changed = true; }
+    if (!S.tutorial && o.tutorial) { S.tutorial = o.tutorial; S.tutorialScore = o.tutorialScore; changed = true; }
+    Object.keys(o.opened || {}).forEach(function (iso) { if (!S.opened[iso]) { S.opened[iso] = true; changed = true; } });
+    S.sharedGames = S.sharedGames || {};
+    Object.keys(o.sharedGames || {}).forEach(function (k) { if (!S.sharedGames[k]) { S.sharedGames[k] = o.sharedGames[k]; changed = true; } });
+    if ((o.shares || 0) > (S.shares || 0)) { S.shares = o.shares; changed = true; }
+    ['addedAck', 'standalone', 'seenNoteHint'].forEach(function (k) { if (o[k] && !S[k]) { S[k] = true; changed = true; } });
+    if (o.created && (!S.created || o.created < S.created)) S.created = o.created;
+    return changed;
+  }
   function save() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); }
+    try {
+      mergeFrom(parseState(localStorage.getItem(STORE_KEY)));
+      localStorage.setItem(STORE_KEY, JSON.stringify(S));
+    }
     catch (e) { storageOK = false; memoryStore = JSON.stringify(S); }
   }
   var S = load();
+  if (typeof S.sound !== 'boolean') S.sound = true;
+  if (typeof S.haptics !== 'boolean') S.haptics = true;
+
+  /* ---------- Ses ve titreşim ---------- */
+  /* Kod Günü'nün imza sesi: "kilit açılıyor" fikri. Doğru = kısa bir tık + yukarı çıkan iki yumuşak nota (Mi5 → Si5, tam beşli);
+   * yanlış = yumuşak, alçak, aşağı kayan "dum" (tiz değil, kulağı yormaz); zafer = tık-tık-tık + dört notalı yükselen arpej + parıltı.
+   * Hepsi WebAudio ile üretilir (dosya yok), en fazla ~1 sn, ana ses kısık. */
+  var Sfx = (function () {
+    var ctx = null, unlocked = false, last = 0;
+    var N = { E4: 329.63, G4: 392, B4: 493.88, D5: 587.33, E5: 659.25, Gs5: 830.61, B5: 987.77, E6: 1318.5, D3: 146.83, Fs3: 185, A3: 220, G3: 196 };
+    function env(g, t0, a, d, peak) { g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(peak, t0 + a); g.gain.exponentialRampToValueAtTime(0.0001, t0 + a + d); }
+    /** Yumuşak "çan-pluck": sinüs + hafif üçgen üst ton, kısa atak, üstel sönüm */
+    function pluck(c, out, t0, f, dur, vol, slideTo) {
+      var o = c.createOscillator(), o2 = c.createOscillator(), g = c.createGain(), g2 = c.createGain(), lp = c.createBiquadFilter();
+      o.type = 'sine'; o2.type = 'triangle'; o.frequency.setValueAtTime(f, t0); o2.frequency.setValueAtTime(f * 2, t0);
+      if (slideTo) { o.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur); o2.frequency.exponentialRampToValueAtTime(slideTo * 2, t0 + dur); }
+      lp.type = 'lowpass'; lp.frequency.value = 3200;
+      env(g, t0, 0.008, dur, vol); g2.gain.value = 0.22; o.connect(g); o2.connect(g2); g2.connect(g); g.connect(lp); lp.connect(out);
+      o.start(t0); o2.start(t0); o.stop(t0 + dur + 0.05); o2.stop(t0 + dur + 0.05);
+    }
+    /** Kilit "tık"ı: çok kısa bant geçiren gürültü */
+    function tick(c, out, t0, vol, f) {
+      var len = Math.floor(c.sampleRate * 0.03), b = c.createBuffer(1, len, c.sampleRate), d = b.getChannelData(0), seed = 7;
+      for (var i = 0; i < len; i++) { seed = (seed * 16807) % 2147483647; d[i] = ((seed / 2147483647) * 2 - 1) * Math.pow(1 - i / len, 3); }
+      var s = c.createBufferSource(), bp = c.createBiquadFilter(), g = c.createGain();
+      s.buffer = b; bp.type = 'bandpass'; bp.frequency.value = f || 2400; bp.Q.value = 2.5; g.gain.value = vol;
+      s.connect(bp); bp.connect(g); g.connect(out); s.start(t0);
+    }
+    var SOUNDS = {
+      // doğru (tek doğru hamle / doğru yer): tık + Mi5 → Si5
+      ok: function (c, o, t) { tick(c, o, t, 0.32); pluck(c, o, t + 0.02, N.E5, 0.22, 0.34); pluck(c, o, t + 0.115, N.B5, 0.34, 0.30); },
+      // yanlış: alçak, yumuşak, aşağı kayan iki "dum"
+      bad: function (c, o, t) { pluck(c, o, t, N.A3, 0.2, 0.42, N.G3 * 0.96); pluck(c, o, t + 0.14, N.Fs3, 0.3, 0.4, N.D3); },
+      // geçersiz giriş: çok kısa, alçak tık
+      nope: function (c, o, t) { pluck(c, o, t, N.G3, 0.1, 0.3, N.D3 * 1.1); },
+      // ara tahmin: yumuşak tek nota; ne kadar çok doğru yer, o kadar tiz (0..3)
+      step: function (c, o, t, k) { tick(c, o, t, 0.18, 1800); pluck(c, o, t + 0.01, [N.G4, N.B4, N.D5, N.E5][Math.min(3, k || 0)], 0.18, 0.26); },
+      // zafer: üç tık, Mi-Sol#-Si-Mi yükselen arpej, parıltı
+      win: function (c, o, t) {
+        tick(c, o, t, 0.25, 2000); tick(c, o, t + 0.07, 0.25, 2400); tick(c, o, t + 0.14, 0.3, 2900);
+        [N.E5, N.Gs5, N.B5, N.E6].forEach(function (f, i) { pluck(c, o, t + 0.24 + i * 0.1, f, i === 3 ? 0.55 : 0.28, 0.3); });
+        pluck(c, o, t + 0.24 + 3 * 0.1, N.E6 * 2, 0.35, 0.07);
+      },
+      // kayıp: "bad"den biraz uzun, sakin
+      lose: function (c, o, t) { pluck(c, o, t, N.A3, 0.24, 0.4, N.G3 * 0.95); pluck(c, o, t + 0.17, N.Fs3, 0.3, 0.38, N.D3 * 1.02); pluck(c, o, t + 0.36, N.D3, 0.45, 0.34, N.D3 * 0.9); }
+    };
+    function mk(c) { var g = c.createGain(); g.gain.value = 0.8; g.connect(c.destination); return g; }
+    function ensure() {
+      if (ctx) return ctx;
+      var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null;
+      try { ctx = new AC(); } catch (e) { ctx = null; }
+      return ctx;
+    }
+    /** İlk kullanıcı dokunuşunda sesi aç (iOS/Android otomatik çalma kuralı) */
+    function unlock() {
+      var c = ensure(); if (!c) return;
+      if (c.state === 'suspended' && c.resume) c.resume();
+      if (!unlocked) { // sessiz bir tampon çal: iOS'u uyandırır
+        try { var b = c.createBuffer(1, 1, 22050), s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start(0); unlocked = true; } catch (e) { /* yoksay */ }
+      }
+    }
+    function play(name, arg) {
+      if (!S.sound) return;
+      (self.__sfxLog = self.__sfxLog || []).push(name);
+      var c = ensure(); if (!c || !SOUNDS[name]) return;
+      if (c.state === 'suspended' && c.resume) c.resume();
+      var nowMs = Date.now(); if (nowMs - last < 40 && name === 'nope') return; last = nowMs;
+      try { SOUNDS[name](c, mk(c), c.currentTime + 0.01, arg); } catch (e) { /* ses hatası oyunu bozmasın */ }
+    }
+    /** Test/önizleme: sesi çevrimdışı işle, örnekleri döndür */
+    function render(name, arg) {
+      var OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext; if (!OAC) return Promise.resolve(null);
+      var c = new OAC(1, 44100 * 1.4, 44100);
+      SOUNDS[name](c, mk(c), 0.01, arg);
+      return c.startRendering().then(function (buf) { return { rate: buf.sampleRate, data: Array.prototype.slice.call(buf.getChannelData(0)) }; });
+    }
+    return { unlock: unlock, play: play, render: render, names: Object.keys(SOUNDS) };
+  })();
+  var HAPTIC = { ok: [18, 40, 28], bad: [70, 50, 70], nope: [40], step: [12], win: [20, 40, 20, 40, 20, 40, 70], lose: [80, 60, 80, 60, 120] };
+  function buzz(name) {
+    if (!S.haptics) return;
+    (self.__hapticLog = self.__hapticLog || []).push(name);
+    if (!navigator.vibrate) return;
+    try { navigator.vibrate(HAPTIC[name] || 20); } catch (e) { /* yoksay */ }
+  }
+  /** Ses + titreşim birlikte */
+  function fx(name, arg) { Sfx.play(name, arg); buzz(name); }
+
 
   /* ---------- Ortam ---------- */
   var ua = navigator.userAgent || '';
@@ -114,6 +243,21 @@
   function specFor(ctx) { return ctx.mode === 'mini' ? miniSpec() : ctx.mode === 'klasik' ? klasikSpec(ctx.idx) : tersineSpec(ctx.idx); }
   function todayCtx(mode) { var n = todayNum(); return { mode: mode, iso: C.isoFromDayNumber(n), idx: dayIndex(n) }; }
 
+  function syncDay() { var n = deviceDay(); if (n > (S.maxDay || 0)) { S.maxDay = n; save(); } }
+  /** Sunucu saatiyle karşılaştır (aynı sitenin HEAD yanıtındaki Date başlığı). Çevrimdışıysa sessizce vazgeçer. */
+  function probeClock() {
+    if (!/^https?:$/.test(location.protocol) || !window.fetch) return Promise.resolve();
+    var ac = window.AbortController ? new AbortController() : null, to = setTimeout(function () { if (ac) ac.abort(); }, 5000), t0 = Date.now();
+    return fetch(location.pathname + '?probe=' + t0, { method: 'HEAD', cache: 'no-store', signal: ac ? ac.signal : undefined }).then(function (res) {
+      clearTimeout(to);
+      var h = res.headers.get('date'), srv = h ? Date.parse(h) : NaN; if (isNaN(srv)) return;
+      var t1 = Date.now(), diff = (srv + 500) - (t0 + t1) / 2;   // Date başlığı saniye çözünürlüklü
+      clockOffset = Math.abs(diff) > 120000 ? diff : 0;
+      S.maxDay = deviceDay();   // sunucu doğrulaması en son görülen günü de düzeltir (geri de gidebilir)
+      save();
+    }).catch(function () { clearTimeout(to); });
+  }
+
   /* ---------- Seri ve rapor ---------- */
   function dayFinished(iso) {
     var d = S.days[iso]; if (!d) return false;
@@ -146,7 +290,7 @@
     var miniLine = !played(mini) ? '0' : '1 (' + (mini.status === 'won' ? 'tamamlandı, ' + mini.guesses.length + ' tahminde çözüldü' : mini.status === 'lost' ? 'tamamlandı, çözülemedi' : 'yarım') + ')';
     var shareGames = Object.keys(S.sharedGames || {}).length;
     var lines = [
-      'KOD GÜNÜ rapor',
+      APP_UP + ' rapor',
       'Oynanan günler: ' + (playedDays.length ? playedDays.join(', ') : '-'),
       'Açılan günler: ' + (openedDays.length ? openedDays.join(', ') : '-'),
       'Paylaşım: ' + S.shares + (S.shares ? ' (' + shareGames + ' farklı oyun)' : ''),
@@ -156,6 +300,7 @@
       'Seri: ' + streak() + ' gün',
       'Öğretici: ' + (S.tutorial === 'done' ? 'tamamlandı' + (S.tutorialScore ? ' (' + S.tutorialScore + ' doğru)' : '') : S.tutorial === 'skipped' ? 'atlandı' : 'yok'),
       'Ana ekrandan açıldı: ' + (S.standalone ? 'evet' : 'hayır'),
+      'Ses/titreşim: ' + (S.sound ? 'açık' : 'kapalı') + ' / ' + (S.haptics ? 'açık' : 'kapalı'),
       'Cihaz: ' + (IS_IOS ? 'iOS' : IS_ANDROID ? 'Android' : 'diğer'),
       'Ayrıntı:'
     ].concat(details.length ? details : ['-']).concat(['Başlangıç: ' + CFG.startDate + ' · sürüm ' + APP_VERSION]);
@@ -174,8 +319,8 @@
   function buildShare(ctx) {
     var rec = gameRec(ctx), spec = specFor(ctx), head, lines = [];
     var n = ctx.idx + 1;
-    if (ctx.mode === 'mini') head = 'KOD GÜNÜ • Mini (ilk oyun)';
-    else head = 'KOD GÜNÜ #' + n + ' • ' + (ctx.mode === 'klasik' ? 'Klasik' : 'Tersine');
+    if (ctx.mode === 'mini') head = APP_UP + ' • Mini (ilk oyun)';
+    else head = APP_UP + ' #' + n + ' • ' + (ctx.mode === 'klasik' ? 'Klasik' : 'Tersine');
     lines.push(head);
     if (ctx.mode === 'tersine') {
       lines.push(rec.status === 'won' ? 'Çözüldü ' + rec.tries.length + '. denemede' : 'Çözülemedi');
@@ -203,16 +348,35 @@
     return Promise.resolve(legacy());
   }
   function countShare(key) { S.shares++; S.sharedGames[key] = (S.sharedGames[key] || 0) + 1; save(); }
+  function canShareFiles(file) { try { return !!(navigator.share && navigator.canShare && navigator.canShare({ files: [file] })); } catch (e) { return false; } }
+  /** Paylaş: kart görseli + metin (navigator.share files) → yalnız metin → panoya kopyala */
   function doShare(ctx, viaCopyOnly) {
     var text = buildShare(ctx), key = ctx.mode + ':' + (ctx.iso || 'mini');
-    if (!viaCopyOnly && navigator.share && (IS_IOS || IS_ANDROID)) {
-      navigator.share({ text: text }).then(function () { countShare(key); toast('Paylaşıldı'); render(); }, function (e) {
-        if (e && e.name === 'AbortError') return;
-        fallbackCopy(text, key);
-      });
-      return;
+    var mobileShare = !!(navigator.share && (IS_IOS || IS_ANDROID));
+    if (viaCopyOnly || !(mobileShare || (navigator.share && navigator.canShare))) { fallbackCopy(text, key); return; }
+    function done() { countShare(key); toast('Paylaşıldı'); render(); }
+    function textOnly() {
+      if (!mobileShare) { fallbackCopy(text, key); return; }
+      navigator.share({ text: text }).then(done, function (e) { if (e && e.name === 'AbortError') return; fallbackCopy(text, key); });
     }
-    fallbackCopy(text, key);
+    cardBlob(ctx).then(function (blob) {
+      var file = null; try { file = blob ? fileFor(blob, ctx) : null; } catch (e) { file = null; }
+      if (file && canShareFiles(file)) {
+        navigator.share({ files: [file], text: text }).then(done, function (e) { if (e && e.name === 'AbortError') return; textOnly(); });
+      } else textOnly();
+    }, textOnly);
+  }
+  /** Görsel olarak kaydet: PNG indir (iPhone'da paylaşım menüsünden "Görüntüyü Kaydet") */
+  function saveCard(ctx) {
+    cardBlob(ctx).then(function (blob) {
+      if (!blob) { toast('Görsel oluşturulamadı'); return; }
+      var file = fileFor(blob, ctx);
+      if (IS_IOS && canShareFiles(file)) { navigator.share({ files: [file] }).catch(function () { /* vazgeçti */ }); return; }
+      var url = URL.createObjectURL(blob), a = document.createElement('a');
+      a.href = url; a.download = file.name; a.style.display = 'none'; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+      toast(IS_ANDROID ? 'Görsel kaydedildi (İndirilenler klasörü)' : 'Görsel kaydedildi');
+    });
   }
   function fallbackCopy(text, key) {
     copyText(text).then(function (ok) {
@@ -230,6 +394,133 @@
   }
   function closeModal() { var m = $('#modal'); if (m) m.remove(); }
 
+  /* ---------- Sonuç kartı (görsel) ---------- */
+  var SITE_URL = 'https://ebubekirciftel.github.io/Kod-Gunu/';
+  var CARD_SHOW_SYMBOLS = false; // true: karoların içinde semboller de görünür (oyunu bilmeyene ipucu verir, bu yüzden kapalı)
+  var CARD_W = 1080, CARD_H = 1350;
+  var SYM_COLORS = ['#FF6B7A', '#4BA3FF', '#FFC44D', '#B794F6', '#3DDC97', '#FF8B3D', '#FF7AC8', '#5ED3F3'];
+  function rr(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+  var SYM_CANVAS = [
+    'M12 3.4a8.6 8.6 0 1 1 0 17.2a8.6 8.6 0 1 1 0-17.2Z', 'M7 4.6h10a2.4 2.4 0 0 1 2.4 2.4v10a2.4 2.4 0 0 1-2.4 2.4H7a2.4 2.4 0 0 1-2.4-2.4V7A2.4 2.4 0 0 1 7 4.6Z'
+  ].concat(SYM_PATHS.slice(2).map(function (p) { return p.replace(/^<path d="/, '').replace(/"\/>$/, ''); }));
+  function drawSym(g, i, cx, cy, size, color) {
+    var p = new Path2D(SYM_CANVAS[i]); g.save(); g.translate(cx - size / 2, cy - size / 2); g.scale(size / 24, size / 24); g.fillStyle = color; g.fill(p); g.restore();
+  }
+  /** Karo: 2 = doğru yer (dolu renk + ✓), 1 = yanlış yer (kesik çerçeve + ↔), 0 = yok (soluk + ✕). Renk körü dostu: işaret şekille de ayrılır. */
+  function drawMarkTile(g, x, y, s, mark, sy) {
+    var ok = S.hc ? '#FF9F1C' : '#2EE9C2', mid = S.hc ? '#3FA7FF' : '#FFC44D', ink = '#04221B', cx = x + s / 2, cy = y + s / 2;
+    g.save();
+    if (mark === 2) {
+      rr(g, x, y, s, s, s * .24); var gr = g.createLinearGradient(x, y, x, y + s); gr.addColorStop(0, ok); gr.addColorStop(1, S.hc ? '#E08500' : '#17C8A5'); g.fillStyle = gr; g.fill();
+    } else if (mark === 1) {
+      rr(g, x, y, s, s, s * .24); g.fillStyle = S.hc ? 'rgba(63,167,255,.22)' : 'rgba(255,196,77,.2)'; g.fill();
+      g.lineWidth = s * .055; g.strokeStyle = mid; g.setLineDash([s * .17, s * .1]); g.lineCap = 'round'; rr(g, x + s * .03, y + s * .03, s * .94, s * .94, s * .22); g.stroke(); g.setLineDash([]);
+    } else if (mark === 0) {
+      rr(g, x, y, s, s, s * .24); g.fillStyle = 'rgba(243,247,246,.05)'; g.fill();
+      g.lineWidth = s * .03; g.strokeStyle = 'rgba(243,247,246,.22)'; rr(g, x + 2, y + 2, s - 4, s - 4, s * .22); g.stroke();
+    } else if (mark === 'bad') { // Tersine: yanlış deneme
+      rr(g, x, y, s, s, s * .24); g.fillStyle = 'rgba(255,107,122,.2)'; g.fill(); g.lineWidth = s * .05; g.strokeStyle = '#FF6B7A'; rr(g, x + 3, y + 3, s - 6, s - 6, s * .22); g.stroke();
+    } else { // boş
+      g.lineWidth = s * .03; g.strokeStyle = 'rgba(243,247,246,.14)'; g.setLineDash([s * .1, s * .09]); rr(g, x + 2, y + 2, s - 4, s - 4, s * .22); g.stroke();
+    }
+    g.lineCap = 'round'; g.lineJoin = 'round';
+    if (CARD_SHOW_SYMBOLS && sy != null) drawSym(g, sy, cx, cy, s * .52, mark === 0 ? 'rgba(255,255,255,.35)' : SYM_COLORS[sy]);
+    else {
+      g.lineWidth = s * .09;
+      if (mark === 2) { g.strokeStyle = ink; g.beginPath(); g.moveTo(cx - s * .2, cy + s * .01); g.lineTo(cx - s * .05, cy + s * .16); g.lineTo(cx + s * .22, cy - s * .15); g.stroke(); }
+      else if (mark === 1) { g.strokeStyle = mid; g.lineWidth = s * .075; g.beginPath(); g.moveTo(cx - s * .2, cy - s * .08); g.lineTo(cx + s * .2, cy - s * .08); g.moveTo(cx + s * .1, cy - s * .18); g.lineTo(cx + s * .2, cy - s * .08); g.lineTo(cx + s * .1, cy + s * .02);
+        g.moveTo(cx + s * .2, cy + s * .14); g.lineTo(cx - s * .2, cy + s * .14); g.moveTo(cx - s * .1, cy + s * .04); g.lineTo(cx - s * .2, cy + s * .14); g.lineTo(cx - s * .1, cy + s * .24); g.stroke(); }
+      else if (mark === 0) { g.strokeStyle = 'rgba(243,247,246,.3)'; g.lineWidth = s * .06; g.beginPath(); g.moveTo(cx - s * .13, cy - s * .13); g.lineTo(cx + s * .13, cy + s * .13); g.moveTo(cx + s * .13, cy - s * .13); g.lineTo(cx - s * .13, cy + s * .13); g.stroke(); }
+      else if (mark === 'bad') { g.strokeStyle = '#FF6B7A'; g.lineWidth = s * .08; g.beginPath(); g.moveTo(cx - s * .15, cy - s * .15); g.lineTo(cx + s * .15, cy + s * .15); g.moveTo(cx + s * .15, cy - s * .15); g.lineTo(cx - s * .15, cy + s * .15); g.stroke(); }
+    }
+    g.restore();
+  }
+  function cardData(ctx) {
+    var rec = gameRec(ctx), spec = specFor(ctx), won = rec.status === 'won', n = ctx.idx + 1;
+    var d = { won: won, mode: ctx.mode };
+    d.modeLabel = ctx.mode === 'mini' ? 'MİNİ · ISINMA' : (ctx.mode === 'klasik' ? 'KLASİK' : 'TERSİNE') + ' · #' + n;
+    d.date = ctx.iso ? fmtDate(C.parseISO(ctx.iso)) : '';
+    if (ctx.mode === 'tersine') {
+      d.title = won ? 'Buldum!' : 'Bu sefer olmadı';
+      d.sub = won ? rec.tries.length + '. denemede' : 'Üç deneme bitti';
+      d.rows = rec.tries.map(function (tr) { return new Array(spec.slots).fill(sameCode(tr.code, spec.solution) ? 2 : 'bad'); });
+      d.totalRows = spec.maxTries;
+    } else {
+      d.title = won ? 'Çözdüm!' : 'Bu sefer olmadı';
+      d.sub = won ? rec.guesses.length + ' tahminde' : 'Son hamlede ' + rec.remaining + ' olasılık kalmıştı';
+      d.rows = rec.guesses.map(function (g) { return C.feedback(spec.secret, g); });
+      d.symRows = rec.guesses;
+      d.totalRows = spec.maxGuesses;
+    }
+    d.slots = spec.slots;
+    return d;
+  }
+  /** Kartı canvas'a çizer (1080×1350). */
+  function drawCard(ctx) {
+    var d = cardData(ctx), cv = document.createElement('canvas'); cv.width = CARD_W; cv.height = CARD_H; var g = cv.getContext('2d');
+    var accent = '#2EE9C2', H = 'Outfit, -apple-system, "Segoe UI", Roboto, sans-serif';
+    g.fillStyle = '#070B0C'; g.fillRect(0, 0, CARD_W, CARD_H);
+    var gl = g.createRadialGradient(CARD_W / 2, -80, 40, CARD_W / 2, -80, 900); gl.addColorStop(0, 'rgba(46,233,194,.30)'); gl.addColorStop(1, 'rgba(46,233,194,0)'); g.fillStyle = gl; g.fillRect(0, 0, CARD_W, CARD_H);
+    var gl2 = g.createRadialGradient(CARD_W / 2, CARD_H + 100, 40, CARD_W / 2, CARD_H + 100, 800); gl2.addColorStop(0, d.won ? 'rgba(46,233,194,.14)' : 'rgba(255,107,122,.10)'); gl2.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gl2; g.fillRect(0, 0, CARD_W, CARD_H);
+    // çerçeve
+    g.lineWidth = 3; g.strokeStyle = 'rgba(243,247,246,.1)'; rr(g, 30, 30, CARD_W - 60, CARD_H - 60, 56); g.stroke();
+    // logo + ad
+    g.save(); g.translate(86, 84); g.scale(2.1, 2.1);
+    g.fillStyle = '#121A1C'; rr(g, 0, 0, 48, 48, 12); g.fill();
+    g.fillStyle = '#FF6B7A'; g.beginPath(); g.arc(16, 16, 6, 0, 7); g.fill();
+    g.fillStyle = '#4BA3FF'; rr(g, 26.5, 10.5, 11, 11, 2); g.fill();
+    g.fillStyle = '#FFC44D'; g.beginPath(); g.moveTo(16, 26); g.lineTo(22.6, 37.4); g.lineTo(9.4, 37.4); g.fill();
+    g.fillStyle = '#B794F6'; g.beginPath(); g.moveTo(32, 25.4); g.lineTo(38.6, 32); g.lineTo(32, 38.6); g.lineTo(25.4, 32); g.fill();
+    g.restore();
+    g.textBaseline = 'alphabetic'; g.textAlign = 'left'; g.fillStyle = '#F3F7F6'; g.font = '700 74px ' + H; g.fillText(APP, 210, 150);
+    g.fillStyle = 'rgba(243,247,246,.55)'; g.font = '500 32px ' + H; g.fillText('Günlük kod kırma', 212, 192);
+    // mod etiketi + tarih
+    g.textAlign = 'center'; g.font = '700 38px ' + H; var tw = g.measureText(d.modeLabel).width + 70;
+    rr(g, CARD_W / 2 - tw / 2, 240, tw, 72, 36); g.fillStyle = 'rgba(46,233,194,.14)'; g.fill(); g.lineWidth = 2; g.strokeStyle = 'rgba(46,233,194,.4)'; g.stroke();
+    g.fillStyle = accent; g.fillText(d.modeLabel, CARD_W / 2, 290);
+    if (d.date) { g.fillStyle = 'rgba(243,247,246,.5)'; g.font = '500 32px ' + H; g.fillText(d.date, CARD_W / 2, 350); }
+    // başlık + skor
+    g.fillStyle = d.won ? accent : '#F3F7F6'; g.font = '700 100px ' + H; g.fillText(d.title, CARD_W / 2, 462);
+    g.fillStyle = d.won ? '#F3F7F6' : 'rgba(243,247,246,.6)'; g.font = '600 52px ' + H; g.fillText(d.sub, CARD_W / 2, 528);
+    // tahmin ızgarası (ortalı; dolu satırlar)
+    var rows = d.rows.length, shown = d.mode === 'tersine' ? d.totalRows : rows, AV = 610;
+    var ts = Math.min(136, Math.floor(AV / (shown + (shown - 1) * .14))), gap = Math.round(ts * .14), gw = d.slots * ts + (d.slots - 1) * gap;
+    var gh = shown * ts + (shown - 1) * gap, top = 590 + Math.max(0, (AV - gh) / 2);
+    for (var r = 0; r < shown; r++) for (var c = 0; c < d.slots; c++) {
+      var x = (CARD_W - gw) / 2 + c * (ts + gap), y = top + r * (ts + gap);
+      drawMarkTile(g, x, y, ts, r < rows ? d.rows[r][c] : 'empty', d.symRows && r < rows ? d.symRows[r][c] : null);
+    }
+    // alt bilgi
+    g.textAlign = 'center'; g.fillStyle = 'rgba(243,247,246,.6)'; g.font = '500 36px ' + H; g.fillText('Sen de çöz', CARD_W / 2, 1245);
+    g.fillStyle = accent; g.font = '700 38px ' + H; g.fillText(SITE_URL.replace(/^https?:\/\//, '').replace(/\/$/, ''), CARD_W / 2, 1292);
+    return cv;
+  }
+  var cardCache = { key: '', blob: null, promise: null };
+  function cardKey(ctx) { var rec = gameRec(ctx); return [ctx.mode, ctx.iso || 'mini', rec && rec.status, rec && ((rec.guesses || rec.tries || []).length), S.hc ? 1 : 0].join('|'); }
+  function cardReady() { // yazı tipi yüklenmeden çizme
+    try { return document.fonts && document.fonts.load ? Promise.race([document.fonts.load('700 40px Outfit'), new Promise(function (r) { setTimeout(r, 1200); })]) : Promise.resolve(); } catch (e) { return Promise.resolve(); }
+  }
+  function cardBlob(ctx) {
+    var key = cardKey(ctx);
+    if (cardCache.key === key && cardCache.promise) return cardCache.promise;
+    cardCache.key = key; cardCache.blob = null;
+    cardCache.promise = cardReady().then(function () {
+      var cv = drawCard(ctx);
+      return new Promise(function (res) { cv.toBlob(function (b) { cardCache.blob = b; res(b); }, 'image/png'); });
+    });
+    return cardCache.promise;
+  }
+  function fileFor(blob, ctx) { return new File([blob], 'kod-gunu-' + (ctx.mode === 'mini' ? 'mini' : ctx.mode + '-' + (ctx.idx + 1)) + '.png', { type: 'image/png' }); }
+  /** Önizlemeyi sonuç ekranına koy ve paylaşımı hazırla (blob önceden hazır olsun: paylaş düğmesi anında çalışsın) */
+  function mountCardPreview(ctx) {
+    var box = $('#cardPreview'); if (!box) return;
+    cardReady().then(function () {
+      var b2 = $('#cardPreview'); if (!b2 || route.name !== 'result') return;
+      var cv = drawCard(ctx); cv.className = 'card-cv'; cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', 'Sonuç kartı'); b2.innerHTML = ''; b2.appendChild(cv);
+    });
+    cardBlob(ctx);
+  }
+
   /* ---------- Bildirim ---------- */
   var toastTimer;
   function toast(msg, ms) {
@@ -240,16 +531,22 @@
   }
 
   /* ---------- Yönlendirme ---------- */
+  var FIRST_RUN_GATE = true; // true: yeni kullanıcı önce "ana ekrana ekle" yönergesini görür (kaydın kaybolmaması için); false: doğrudan öğretici
   var route = { name: 'home' };
-  var ui = { current: [], noteMode: false, reveal: -1, msg: '', msgType: '', tut: 0, tutPick: [], tutChecked: false, tutScore: 0, platform: IS_ANDROID ? 'android' : 'ios', badClues: [] };
+  var ui = { current: [], noteMode: false, reveal: -1, msg: '', msgType: '', tut: 0, tutPick: [], tutChecked: false, tutScore: 0, tutSeen: {}, tutFocus: -1, tutPhase: 0, tutGreenTries: 0, tutMsg: '', platform: IS_ANDROID ? 'android' : 'ios', badClues: [] };
   function go(name, extra) { route = Object.assign({ name: name }, extra || {}); ui.current = []; ui.noteMode = false; ui.reveal = -1; ui.msg = ''; ui.badClues = []; render(); var sc = $('.scroll'); if (sc) sc.scrollTop = 0; }
   function startRoute() {
     if (isStandalone()) { S.standalone = true; S.addedAck = true; }
-    S.opened[todayISO()] = true; save();
-    if (!S.addedAck) return go('gate');
-    if (!S.tutorial) return go('tutorial');
-    if (!S.mini || S.mini.status === 'playing') return go('game', { ctx: { mode: 'mini' } });
+    syncDay(); S.opened[todayISO()] = true; save();
+    if (FIRST_RUN_GATE && !S.addedAck) return go('gate');
+    if (!S.tutorial) { resetTut(); return go('tutorial'); }
+    if (S.mini && S.mini.status === 'playing') return go('game', { ctx: { mode: 'mini' } }); // eski sürümde yarım kalan ısınma
     go('home');
+  }
+  /** Öğretici bitince (ya da atlanınca): doğrudan bugünün Klasik bulmacası; bugün bulmaca yoksa ana sayfa. */
+  function afterTutorial() {
+    var ctx = todayCtx('klasik');
+    if (inTable(ctx.idx)) go('game', { ctx: ctx }); else go('home');
   }
 
   /* ---------- Ekranlar ---------- */
@@ -269,16 +566,16 @@
         '<li><span>Alttaki <b>Paylaş</b> düğmesine dokun <span class="ico-inline">' + ICON.share + '</span></span></li>' +
         '<li><span>Listeyi aşağı kaydır, <b>Ana Ekrana Ekle</b>’yi seç <span class="ico-inline">' + ICON.plusbox + '</span></span></li>' +
         '<li><span>Sağ üstte <b>Ekle</b>’ye dokun.</span></li>' +
-        '<li><span>Ana ekrandaki <b>Kod Günü</b> simgesinden aç ve hep oradan oyna.</span></li></ol>' +
+        '<li><span>Ana ekrandaki <b>' + APP + '</b> simgesinden aç ve hep oradan oyna.</span></li></ol>' +
         '<div class="warnbox"><b>Neden şart?</b> Safari, ana ekrana eklenmemiş sitelerin kaydını birkaç gün kullanılmazsa silebilir. Seri ve raporun kaybolmasın diye oyunu ana ekrandan açmalısın. Safari’de oynadıkların ana ekrandaki uygulamaya taşınmaz.</div>';
     } else {
-      html += (deferredInstall ? '<button class="btn mt8" data-a="installNow">Kod Günü’nü yükle</button><p class="small muted center mt8" style="margin-bottom:12px">Düğme çalışmazsa aşağıdaki adımları izle.</p>' : '') +
+      html += (deferredInstall ? '<button class="btn mt8" data-a="installNow">Oyunu yükle</button><p class="small muted center mt8" style="margin-bottom:12px">Düğme çalışmazsa aşağıdaki adımları izle.</p>' : '') +
         '<ol class="steps">' +
         '<li><span>Bu bağlantıyı <b>Chrome</b>’da aç. (WhatsApp içinden açıldıysa sağ üstteki <span class="ico-inline">' + ICON.dots + '</span> menüden “Chrome’da aç”.)</span></li>' +
         '<li><span>Sağ üstteki <b>⋮</b> menüye dokun.</span></li>' +
         '<li><span><b>Ana ekrana ekle</b> ya da <b>Uygulamayı yükle</b>’yi seç.</span></li>' +
         '<li><span>Açılan pencerede <b>Yükle</b> / <b>Ekle</b>’ye dokun.</span></li>' +
-        '<li><span>Ana ekrandaki <b>Kod Günü</b> simgesinden aç ve hep oradan oyna.</span></li></ol>' +
+        '<li><span>Ana ekrandaki <b>' + APP + '</b> simgesinden aç ve hep oradan oyna.</span></li></ol>' +
         '<div class="warnbox"><b>Neden şart?</b> Seri ve raporun telefonda saklanır. Ana ekrandan açınca kayıt güvende kalır ve oyun internetsiz de çalışır.</div>';
     }
     return html;
@@ -288,7 +585,7 @@
     return '<div class="screen">' + topbar('Hoş geldin') + '<div class="scroll tut">' +
       '<div class="center" style="margin:6px 0 14px">' + LOGO.replace('class="logo"', 'class="logo" style="width:64px;height:64px"') + '</div>' +
       '<h2 class="center">Önce ana ekrana ekle</h2>' +
-      '<p class="center">Kod Günü her gün yeni bir kod verir. Kaydın kaybolmasın diye testte oyunu <b style="color:var(--text)">ana ekrandan</b> açman gerekiyor. Bir dakikanı alır.</p>' +
+      '<p class="center">' + APP + ' her gün yeni bir kod verir. Kaydın kaybolmasın diye testte oyunu <b style="color:var(--text)">ana ekrandan</b> açman gerekiyor. Bir dakikanı alır.</p>' +
       installSteps() +
       '<button class="btn mt20" data-a="ackAdded">Ekledim, devam et</button>' +
       '<p class="small dim center mt12">Bilgisayardaysan da bu düğmeyle devam edebilirsin.</p>' +
@@ -297,57 +594,96 @@
 
   function screenInstall() {
     return '<div class="screen">' + topbar('Ana ekrana ekle', { back: 'back' }) + '<div class="scroll tut">' +
-      (isStandalone() ? '<div class="explain" style="margin-top:0"><b>Tamam:</b> Kod Günü şu an ana ekrandan açık. Bir şey yapmana gerek yok.</div>' : '') +
+      (isStandalone() ? '<div class="explain" style="margin-top:0"><b>Tamam:</b> ' + APP + ' şu an ana ekrandan açık. Bir şey yapmana gerek yok.</div>' : '') +
       installSteps() + '</div></div>';
   }
 
-  /* Öğretici: 3 adım */
+  /* Öğretici: 3 kısa adım. 1) dokunarak öğren  2) sen işaretle  3) tekrarlı semboller (rehberli) */
   var TUT = [
-    null,
-    { secret: [4, 0, 2], guess: [4, 1, 0] },
-    { secret: [0, 1, 2], guess: [2, 2, 0] }
+    { secret: [4, 0, 2], guess: [4, 1, 0] },   // 1. adım: yıldız yeşil, kare soluk, daire sarı
+    { secret: [3, 1, 5], guess: [1, 0, 5] },   // 2. adım: sarı, soluk, yeşil
+    { secret: [4, 2, 0], guess: [2, 2, 4] }    // 3. adım: soluk, yeşil, sarı (iki üçgen, kodda tek)
   ];
   function tutMarks(i) { return C.feedback(TUT[i].secret, TUT[i].guess); }
+  function cap(s) { return s.charAt(0).toLocaleUpperCase('tr') + s.slice(1); }
+  /** Bir tahmin sembolünün neden o renk olduğu (kısa, bozuk ek yok: "Yıldız · ..."). */
+  function tutWhy(st, k) {
+    var t = TUT[st], m = tutMarks(st)[k], nm = '<b>' + cap(SYM_NAMES[t.guess[k]]) + '</b> · ';
+    if (m === 2) return nm + 'tam yerinde → <b>yeşil</b>';
+    if (m === 1) return nm + 'kodda var ama başka sırada → <b>sarı</b>';
+    if (st === 2 && k === 0) return nm + 'kodda tek üçgen vardı, o da doğru yerdeki üçgene gitti → <b>soluk</b>';
+    return nm + 'kodda yok → <b>soluk</b>';
+  }
+  function stockChips(st, spent) {
+    // Gizli koddaki semboller "stok" olarak: harcananlar üstü çizili
+    var t = TUT[st];
+    return '<div class="stock"><span class="stock-l">Kodda:</span>' + t.secret.map(function (s, i) {
+      var gone = spent.indexOf(s) >= 0;
+      return '<span class="chip' + (gone ? ' gone' : '') + '">' + sym(s) + '<i>' + (gone ? 'harcandı' : '×1') + '</i></span>';
+    }).join('') + '</div>';
+  }
+  function resetTut() { ui.tut = 0; ui.tutPick = []; ui.tutChecked = false; ui.tutScore = 0; ui.tutSeen = {}; ui.tutFocus = -1; ui.tutPhase = 0; ui.tutGreenTries = 0; ui.tutMsg = ''; }
+  function tutLegend() {
+    return '<div class="legend" style="padding-top:12px"><span><i class="l2"></i>yeşil: doğru yer</span><span><i class="l1"></i>sarı: yanlış yer</span><span><i class="l0"></i>soluk: yok</span></div>';
+  }
   function screenTutorial() {
-    var st = ui.tut, body = '';
+    var st = ui.tut, body = '', t = TUT[st], marks = tutMarks(st), checked = ui.tutChecked, phase = ui.tutPhase;
     var dots = '<div class="steps-dots">' + [0, 1, 2].map(function (i) { return '<i class="' + (i <= st ? 'on' : '') + '"></i>'; }).join('') + '</div>';
+    var kick = '<div class="kicker">Nasıl oynanır · ' + (st + 1) + '/3</div>';
+    var secretRow = function (hl) {
+      return '<div class="demo-label">Gizli kod (örnek)</div><div class="mark-pick">' + t.secret.map(function (s, i) { return tile(s, null, hl === i ? 'hl' : (hl === 'gone' + i ? 'spent' : '')); }).join('') + '</div>';
+    };
     if (st === 0) {
-      body = '<div class="kicker">Nasıl oynanır · 1/3</div><h2 class="mt8">Gizli kodu bul</h2>' +
-        '<p>Her gün yeni bir gizli kod var. Sembollerden bir tahmin yaz, oyun <b style="color:var(--text)">her sembolü kendi yerinde</b> işaretlesin:</p>' +
-        '<div class="leg-list">' +
-        '<div class="li">' + tile(4, 2) + '<div><b>Yeşil çerçeve:</b> sembol doğru yerde.</div></div>' +
-        '<div class="li">' + tile(0, 1) + '<div><b>Sarı çerçeve:</b> sembol kodda var ama başka yerde.</div></div>' +
-        '<div class="li">' + tile(1, 0) + '<div><b>Soluk:</b> sembol kodda yok (ya da o kadar tane yok).</div></div>' +
-        '</div><div class="explain">Aynı sembol kodda birden fazla olabilir. Hakların bitmeden kodu bulmaya çalış.</div>';
+      var f = ui.tutFocus, seen = Object.keys(ui.tutSeen).length, hl = -1;
+      if (f >= 0) { if (marks[f] === 2) hl = f; else if (marks[f] === 1) hl = t.secret.indexOf(t.guess[f]); }
+      body = kick + '<h2 class="mt8">Gizli kodu bul</h2>' +
+        '<p>Her gün gizli bir sembol dizisi var. Sen tahmin yazarsın, oyun <b style="color:var(--text)">her sembolü</b> renkle işaretler. Aşağıdaki tahminin her sembolüne dokun:</p>' +
+        '<div class="demo" style="--tile:54px">' + secretRow(hl) +
+        '<div class="demo-label mt8">Tahmin · dokun</div><div class="mark-pick">' + t.guess.map(function (s, i) {
+          return '<div><button data-a="tutLearn" data-i="' + i + '" aria-label="' + (i + 1) + '. sembol, nedenini göster">' + tile(s, marks[i], f === i ? 'foc' : '') + '</button><div class="pickcap" style="color:' + (ui.tutSeen[i] ? 'var(--accent)' : '') + '">' + (ui.tutSeen[i] ? '✓ gördün' : 'dokun') + '</div></div>';
+        }).join('') + '</div></div>' + tutLegend() +
+        '<div class="explain tut-why" aria-live="polite"><div>' + (f >= 0 ? tutWhy(0, f) : 'Bir sembole dokun, neden o renk olduğunu gör.') + '</div></div>';
+    } else if (st === 1) {
+      body = kick + '<h2 class="mt8">Şimdi sen işaretle</h2>' +
+        '<p>Gizli kodu bu sefer görüyorsun. Tahmindeki her sembole dokun, rengini seç: yeşil → sarı → soluk (dokundukça döner).</p>' +
+        '<div class="demo" style="--tile:54px">' + secretRow(-1) + '<div class="demo-label mt8">Tahmin · dokunarak seç</div>' + pickRow(st, checked) + '</div>' + tutLegend();
+      if (checked) body += tutLines(st);
     } else {
-      var t = TUT[st], marks = tutMarks(st), checked = ui.tutChecked;
-      var title = st === 1 ? 'Sıra sende: işaretle' : 'Tekrarlı sembol';
-      var intro = st === 1
-        ? 'Gizli kodu bu sefer görüyorsun. Alttaki tahminin her sembolüne dokun ve oyunun ne göstereceğini seç.'
-        : 'Bu kez tahminde iki tane üçgen var ama kodda bir tane. Oyun ne gösterir? Yine her sembole dokunup seç.';
-      body = '<div class="kicker">Nasıl oynanır · ' + (st + 1) + '/3</div><h2 class="mt8">' + title + '</h2><p>' + intro + '</p>' +
-        '<div class="demo" style="--tile:54px"><div class="demo-label">Gizli kod (örnek)</div><div class="mark-pick">' + t.secret.map(function (s) { return tile(s, 2); }).join('') + '</div>' +
-        '<div class="demo-label mt8">Tahmin · dokunarak seç</div><div class="mark-pick">' +
-        t.guess.map(function (s, i) {
-          var pick = ui.tutPick[i];
-          var shown = checked ? marks[i] : pick;
-          var cap = checked ? (pick === marks[i] ? '✓ doğru' : '✗ ' + MARK_NAMES[marks[i]]) : (pick == null ? 'seç' : MARK_NAMES[pick]);
-          return '<div><button data-a="tutPick" data-i="' + i + '" ' + (checked ? 'disabled' : '') + ' aria-label="' + (i + 1) + '. sembolün işaretini değiştir">' + tile(s, shown == null ? null : shown) + '</button><div class="pickcap" style="color:' + (checked ? (pick === marks[i] ? 'var(--accent)' : 'var(--danger)') : '') + '">' + cap + '</div></div>';
-        }).join('') + '</div></div>';
-      if (checked) {
-        body += '<div class="explain">' + (st === 1
-          ? '<b>Yıldız</b> doğru yerde → yeşil. <b>Kare</b> kodda yok → soluk. <b>Daire</b> kodda var ama 2. sırada → sarı.'
-          : 'Kodda tek bir <b>üçgen</b> var. Soldaki üçgen onu “harcar” ve sarı olur; ikinci üçgen için kodda üçgen kalmadı → soluk. <b>Daire</b> kodda var ama başka yerde → sarı. (Doğru yerdekiler her zaman önce sayılır.)') + '</div>';
-        if (st === 2) body += '<div class="explain"><b>Not aracı:</b> Oyunda <b>✎ Not</b>’a dokunup bir sembole bastıkça durumu değişir: <b>olabilir → yok ✕ → kesin ✓</b>. Elendiğini düşündüğün sembolleri işaretlemek işini kolaylaştırır.</div>';
+      var spent = phase >= 1 ? [2] : [];
+      body = kick + '<h2 class="mt8">Aynı sembol iki kez</h2>';
+      if (phase === 0) {
+        body += '<p>Kodda <b style="color:var(--text)">tek</b> üçgen var ama tahminde <b style="color:var(--text)">iki</b>. Kural: <b style="color:var(--text)">önce doğru yerdekiler sayılır.</b> Hangi sembol tam yerinde? Ona dokun.</p>' +
+          '<div class="demo" style="--tile:54px">' + secretRow(-1) + stockChips(2, []) + '<div class="demo-label mt8">Tahmin · yeşil olanı bul</div><div class="mark-pick">' +
+          t.guess.map(function (s, i) { return '<div><button data-a="tutGreen" data-i="' + i + '" aria-label="' + (i + 1) + '. sembol">' + tile(s, null) + '</button><div class="pickcap">dokun</div></div>'; }).join('') + '</div></div>' +
+          (ui.tutMsg ? '<div class="explain" style="border-color:var(--danger);color:var(--text)">' + ui.tutMsg + '</div>' : '');
+      } else {
+        body += '<p>Doğru! Üçgen yerinde → <b style="color:var(--text)">yeşil</b> oldu ve kodun tek üçgenini <b style="color:var(--text)">harcadı</b>. Şimdi kalan ikisini soldan sağa işaretle: kodda o sembolden <b style="color:var(--text)">kopya kaldıysa sarı</b>, kalmadıysa <b style="color:var(--text)">soluk</b>.</p>' +
+          '<div class="demo" style="--tile:54px">' + secretRow(checked ? -1 : 'gone1') + stockChips(2, spent) + '<div class="demo-label mt8">Tahmin · kalanları işaretle</div>' + pickRow(st, checked) + '</div>';
+        if (checked) body += tutLines(st) +
+          '<div class="explain"><b>Not aracı:</b> Oyunda <b>✎ Not</b>’a dokunup sembole bastıkça durumu döner: <b>olabilir → yok ✕ → kesin ✓</b>. Elediklerini işaretlemek işini kolaylaştırır.</div>';
       }
     }
-    var btn;
-    if (st === 0) btn = '<button class="btn" data-a="tutNext">İleri</button>';
-    else if (!ui.tutChecked) btn = '<button class="btn" data-a="tutCheck" ' + (ui.tutPick.filter(function (x) { return x != null; }).length === 3 ? '' : 'disabled') + '>Kontrol et</button>';
+    var btn, nPick = ui.tutPick.filter(function (x, i) { return x != null && !(st === 2 && i === 1); }).length, need = st === 1 ? 3 : 2;
+    if (st === 0) btn = seen >= 3 ? '<button class="btn" data-a="tutNext">İleri</button>' : '<button class="btn" data-a="tutNext" disabled>Dokun ve öğren (' + seen + '/3)</button>';
+    else if (st === 2 && phase === 0) btn = '<button class="btn" data-a="tutNext" disabled>Önce yeşil olanı bul</button>';
+    else if (!checked) btn = '<button class="btn" data-a="tutCheck" ' + (nPick === need ? '' : 'disabled') + '>Kontrol et</button>';
     else btn = '<button class="btn" data-a="tutNext">' + (st === 2 ? (route.replay ? 'Bitir' : 'Mini oyuna başla') : 'İleri') + '</button>';
     var skip = route.replay ? '' : (st < 2 ? '<button class="linkbtn" data-a="tutSkip">Öğreticiyi atla</button>' : '');
     return '<div class="screen">' + topbar('Nasıl oynanır', route.replay ? { back: 'home' } : {}) + '<div class="scroll tut">' + dots + body + '</div>' +
       '<div class="dock">' + btn + '<div class="center">' + skip + '</div></div></div>';
+  }
+  function pickRow(st, checked) {
+    var t = TUT[st], marks = tutMarks(st);
+    return '<div class="mark-pick">' + t.guess.map(function (s, i) {
+      var pick = ui.tutPick[i], locked = checked || (st === 2 && i === 1);
+      var shown = checked ? marks[i] : pick;
+      var cap2 = checked ? (pick === marks[i] ? '✓ doğru' : '✗ ' + MARK_NAMES[marks[i]]) : (pick == null ? 'seç' : MARK_NAMES[pick]);
+      var good = checked && pick === marks[i];
+      return '<div><button data-a="tutPick" data-i="' + i + '" ' + (locked ? 'disabled' : '') + ' aria-label="' + (i + 1) + '. sembolün işaretini değiştir">' + tile(s, shown == null ? null : shown) + '</button><div class="pickcap" style="color:' + (checked ? (good ? 'var(--accent)' : 'var(--danger)') : '') + '">' + cap2 + '</div></div>';
+    }).join('') + '</div>';
+  }
+  function tutLines(st) {
+    return '<div class="explain tut-why">' + [0, 1, 2].map(function (k) { return '<div>' + tutWhy(st, k) + '</div>'; }).join('') + '</div>';
   }
 
   function keysHTML(spec, rec, disabled) {
@@ -387,7 +723,7 @@
     var title = ctx.mode === 'mini' ? 'Mini · ilk oyun' : 'Klasik #' + (ctx.idx + 1);
     var left = spec.maxGuesses - rec.guesses.length;
     var right = '<div class="pill" aria-live="polite">Kalan: ' + left + '</div>';
-    var back = ctx.mode === 'mini' && (!S.mini || S.mini.status === 'playing') ? null : 'home';
+    var back = 'home';
     var rows = '';
     for (var r = 0; r < spec.maxGuesses; r++) {
       rows += '<div class="brow">';
@@ -459,16 +795,19 @@
       html += '<div class="explain center" id="remaining"><b>Son hamlede ' + rec.remaining + ' olasılık kalmıştı.</b>' + (rec.remaining === 1 ? ' Kod artık tek seçenekti; bir hak daha olsa bulurdun.' : '') + '</div>';
     }
     if (ctx.mode === 'mini') {
-      html += '<div class="explain"><b>Isınma bitti.</b> Günün iki oyunu açıldı: <b>Klasik</b> (4 sembol, 6 hak) ve <b>Tersine</b> (hazır ipuçlarından tek kodu bul). Her gün ikisi de yenilenir.</div>' +
+      html += '<div class="explain"><b>Isınma bitti.</b> Günün iki oyunu seni bekliyor: <b>Klasik</b> (8 sembol, 6 hak) ve <b>Tersine</b> (hazır ipuçlarından tek kodu bul). İkisi de her gün yenilenir.</div>' +
         '<button class="btn mt16" data-a="home">Günün oyunlarına geç</button>' +
-        '<div class="row2 mt12"><button class="btn secondary sm" data-a="share">Paylaş</button><button class="btn secondary sm" data-a="viewBoard">Tahtayı gör</button></div>';
+        '<div id="cardPreview" class="card-prev mt16"></div>' +
+        '<button class="btn mt12" data-a="share">' + ICON.share.replace(/#F3F7F6/g, '#04221B') + ' Paylaş</button>' +
+        '<div class="row2 mt12"><button class="btn secondary sm" data-a="saveCard">Görsel olarak kaydet</button><button class="btn secondary sm" data-a="viewBoard">Tahtayı gör</button></div>';
     } else {
       var other = ctx.mode === 'klasik' ? 'tersine' : 'klasik';
       var orec = gameRec(todayCtx(other));
       var otherOpen = ctx.iso === todayISO() && (!orec || orec.status === 'playing') && inTable(ctx.idx);
-      html += '<div class="card mt16"><div class="kicker" style="margin-bottom:10px">Paylaşım metni</div><div class="share-pre" id="sharePreview"></div></div>' +
-        '<button class="btn mt12" data-a="share">Paylaş</button>' +
-        '<div class="row2 mt12"><button class="btn secondary sm" data-a="copyShare">Kopyala</button><button class="btn secondary sm" data-a="viewBoard">Tahtayı gör</button></div>' +
+      html += '<div id="cardPreview" class="card-prev mt16"></div>' +
+        '<button class="btn mt12" data-a="share">' + ICON.share.replace(/#F3F7F6/g, '#04221B') + ' Paylaş</button>' +
+        '<div class="row2 mt12"><button class="btn secondary sm" data-a="saveCard">Görsel olarak kaydet</button><button class="btn secondary sm" data-a="copyShare">Metni kopyala</button></div>' +
+        '<button class="btn secondary sm mt12" data-a="viewBoard">Tahtayı gör</button>' +
         (otherOpen ? '<button class="btn secondary mt12" data-a="play" data-v="' + other + '">Sırada: ' + (other === 'klasik' ? 'Klasik' : 'Tersine') + ' →</button>' : '') +
         '<button class="btn ghost mt12" data-a="home">Ana sayfa</button>' +
         '<p class="center small dim mt12">Yeni kodlara kalan: <span class="countdown">' + fmtCountdown(msToMidnight()) + '</span></p>';
@@ -496,14 +835,14 @@
   function screenHome() {
     var n = todayNum(), idx = dayIndex(n);
     var sub = inTable(idx) ? '#' + (idx + 1) + ' · Günlük kod kırma' : 'Günlük kod kırma';
-    var head = '<div class="home-head">' + LOGO + '<div class="t"><b>Kod Günü</b><span>' + sub + '</span></div>' +
+    var head = '<div class="home-head">' + LOGO + '<div class="t"><b>' + APP + '</b><span>' + sub + '</span></div>' +
       '<button class="icon-btn" data-a="help" aria-label="Nasıl oynanır">' + ICON.help + '</button>' +
       '<button class="icon-btn" data-a="settings" aria-label="Ayarlar">' + ICON.gear + '</button></div>';
     var day;
     if (idx < 0) {
       day = '<div class="card daycard"><div class="kicker">Test yakında</div><div class="date">' + fmtDate(START) + '</div><p class="muted small">Günlük oyunlar bu tarihte başlıyor. O gün buradan Klasik ve Tersine’yi oynayabilirsin.</p></div>';
     } else if (idx >= DAYS) {
-      day = '<div class="card daycard ended"><div class="kicker">Test haftası bitti</div><div class="date">Teşekkürler!</div><p class="muted small">' + DAYS + ' günlük kodların hepsi yayınlandı. Lütfen aşağıdaki <b>Rapor kopyala</b> düğmesiyle raporunu kopyalayıp ankete yapıştır.</p></div>';
+      day = '<div class="card daycard ended"><div class="kicker">Test haftası bitti</div><div class="date">Hepsini oynadın!</div><p class="muted small">Yayınlanmış ' + DAYS + ' günlük kodun hepsi bitti. Yeni kodlar için uygulamayı güncelle: kapatıp ana ekran simgesinden yeniden aç. Test sürecindeysen raporunu <b>Ayarlar</b>’dan kopyalayabilirsin.</p></div>';
     } else {
       day = '<div class="card daycard"><div class="kicker">Günün oyunları</div><div class="date">' + fmtDate(n) + '</div><div class="small muted" style="margin-bottom:14px">' + weekday(n) + ' · ' + (idx + 1) + '. gün / ' + DAYS + '</div>' +
         modeRow('klasik', idx) + '<div class="divider" style="margin:14px 0"></div>' + modeRow('tersine', idx) + '</div>';
@@ -511,10 +850,11 @@
     var stats = '<div class="stats"><div class="stat"><span class="si">' + ICON.flame + '</span><div><b id="streak">' + streak() + '</b><span>gün seri</span></div></div>' +
       '<div class="stat"><span class="si" style="background:var(--accent-soft)">' + ICON.clock + '</span><div><b class="countdown" style="font-size:18px">' + fmtCountdown(msToMidnight()) + '</b><span>yeni kodlara</span></div></div></div>';
     var warn = (!S.standalone && !isStandalone()) ? '<button class="explain" style="width:100%;text-align:left;margin-top:12px" data-a="install"><b>Ana ekrandan açmıyorsun.</b> Kaydın kaybolmasın diye oyunu ana ekrandaki simgeden aç. Nasıl? →</button>' : '';
+    var warmup = (!S.mini || S.mini.status === 'playing') ? '<button class="linkbtn" style="display:block;margin:10px auto 0" data-a="playMini">Isınma oyunu: Mini (3 sembol) →</button>' : '';
+    var clk = clockSuspect() ? '<div class="warnbox"><b>Telefonunun saati yanlış görünüyor.</b> Oyun doğru güne göre çalışıyor; bugünün kodları ve serin bundan etkilenmez.</div>' : '';
     var store = storageOK ? '' : '<div class="warnbox">Bu tarayıcı kayıt tutmaya izin vermiyor (gizli sekme olabilir). Oyunlar kapatınca silinir.</div>';
-    return '<div class="screen">' + head + '<div class="scroll">' + store + day + stats + warn +
-      '<button class="btn secondary mt12" data-a="report">Rapor kopyala</button>' +
-      '<p class="small dim center mt8">Rapor; oynadığın günleri, paylaşım sayını ve mod başına oyunlarını tek metinde toplar. Test sonunda ankete yapıştır.</p>' +
+    return '<div class="screen">' + head + '<div class="scroll">' + store + clk + day + stats + warn +
+      warmup +
       '</div></div>';
   }
 
@@ -538,12 +878,15 @@
   function screenSettings() {
     return '<div class="screen">' + topbar('Ayarlar', { back: 'home' }) + '<div class="scroll">' +
       '<div class="card" style="padding:4px 16px">' +
+      '<button class="set-row" style="width:100%;text-align:left" data-a="toggleSound" role="switch" aria-checked="' + S.sound + '"><span>Ses<small>Doğru ve yanlış tahmin sesleri</small></span><span class="switch' + (S.sound ? ' on' : '') + '"></span></button>' +
+      '<button class="set-row" style="width:100%;text-align:left" data-a="toggleHaptics" role="switch" aria-checked="' + S.haptics + '"><span>Titreşim<small>' + (navigator.vibrate ? 'Sonuçlarda hafif titreşim' : 'Bu cihaz titreşimi desteklemiyor') + '</small></span><span class="switch' + (S.haptics ? ' on' : '') + '"></span></button>' +
       '<button class="set-row" style="width:100%;text-align:left" data-a="toggleHC" role="switch" aria-checked="' + S.hc + '"><span>Yüksek kontrast<small>Yeşil yerine turuncu, sarı yerine mavi</small></span><span class="switch' + (S.hc ? ' on' : '') + '"></span></button>' +
       '<button class="set-row" style="width:100%;text-align:left" data-a="install"><span>Ana ekrana ekleme yönergesi<small>iPhone ve Android adımları</small></span><span>›</span></button>' +
-      '<button class="set-row" style="width:100%;text-align:left" data-a="report"><span>Rapor kopyala<small>Anket için</small></span><span>›</span></button>' +
       '<button class="set-row" style="width:100%;text-align:left" data-a="replayTut"><span>Öğreticiyi tekrar izle</span><span>›</span></button>' +
       '</div>' +
-      '<p class="small dim center mt16">Kod Günü · Aşama 1 prototipi · sürüm ' + APP_VERSION + '<br>Reklam, satın alma, hesap ve takip yoktur. Kayıt yalnızca bu telefonda tutulur.</p>' +
+      '<div class="kicker" style="margin:18px 4px 8px">Test</div>' +
+      '<div class="card" style="padding:4px 16px"><button class="set-row" style="width:100%;text-align:left" data-a="report"><span>Rapor kopyala<small>Test anketi için: oynadığın günleri ve paylaşımlarını tek metinde toplar</small></span><span>›</span></button></div>' +
+      '<p class="small dim center mt16">' + APP + ' · web sürümü · sürüm ' + APP_VERSION + '<br>Reklam, satın alma, hesap ve takip yoktur. Kayıt yalnızca bu telefonda tutulur.</p>' +
       '</div></div>';
   }
 
@@ -565,7 +908,7 @@
     }
     app.innerHTML = html;
     ui.reveal = -1; // açılış animasyonu yalnızca bir kez oynar
-    var pv = $('#sharePreview'); if (pv) pv.textContent = buildShare(route.ctx);
+    if (route.name === 'result') mountCardPreview(route.ctx);
     fitBoard();
   }
   function fitBoard() {
@@ -604,10 +947,10 @@
   function submit() {
     var ctx = route.ctx, spec = specFor(ctx), rec = gameRec(ctx, true);
     if (rec.status !== 'playing') return;
-    if (ui.current.length !== spec.slots || ui.current.some(function (x) { return x == null; })) { setMsg('Önce tüm yuvaları doldur.', 'err'); render(); shakeBoard(); return; }
+    if (ui.current.length !== spec.slots || ui.current.some(function (x) { return x == null; })) { setMsg('Önce tüm yuvaları doldur.', 'err'); render(); shakeBoard(); fx('nope'); return; }
     var guess = ui.current.slice();
     if (ctx.mode === 'tersine') {
-      if (rec.tries.some(function (t) { return sameCode(t.code, guess); })) { setMsg('Bu kodu zaten denedin.', 'err'); render(); shakeBoard(); return; }
+      if (rec.tries.some(function (t) { return sameCode(t.code, guess); })) { setMsg('Bu kodu zaten denedin.', 'err'); render(); shakeBoard(); fx('nope'); return; }
       var bad = C.contradictions(guess, spec.clues);
       var ok = sameCode(guess, spec.solution);
       rec.tries.push({ code: guess, bad: bad });
@@ -619,15 +962,17 @@
         if (rec.tries.length >= spec.maxTries) { rec.status = 'lost'; setMsg(msg, 'err'); }
         else setMsg(msg + ' Kalan deneme: ' + (spec.maxTries - rec.tries.length) + '.', 'err');
       }
+      fx(ok ? 'win' : rec.status === 'lost' ? 'lose' : 'bad');
       finishCommon(ctx, rec);
       return;
     }
-    if (rec.guesses.some(function (g) { return sameCode(g, guess); })) { setMsg('Bu tahmini zaten yaptın.', 'err'); render(); shakeBoard(); return; }
+    if (rec.guesses.some(function (g) { return sameCode(g, guess); })) { setMsg('Bu tahmini zaten yaptın.', 'err'); render(); shakeBoard(); fx('nope'); return; }
     rec.guesses.push(guess);
     ui.current = []; ui.reveal = rec.guesses.length - 1; setMsg('');
     var m = C.feedback(spec.secret, guess);
     if (C.isWin(m)) rec.status = 'won';
     else if (rec.guesses.length >= spec.maxGuesses) { rec.status = 'lost'; rec.remaining = remainingAfter(spec, rec.guesses); }
+    fx(rec.status === 'won' ? 'win' : rec.status === 'lost' ? 'lose' : 'step', m.filter(function (x) { return x === C.OK; }).length);
     finishCommon(ctx, rec);
   }
   function finishCommon(ctx, rec) {
@@ -662,24 +1007,31 @@
       case 'ackAdded':
         S.addedAck = true; save();
         if (!isStandalone()) toast('Harika! Bundan sonra oyunu ana ekrandaki simgeden aç.', 3200);
-        if (!S.tutorial) { ui.tut = 0; ui.tutPick = []; ui.tutChecked = false; go('tutorial'); } else startRoute();
+        if (!S.tutorial) { resetTut(); go('tutorial'); } else startRoute();
         break;
+      case 'tutLearn': ui.tutFocus = +el.dataset.i; ui.tutSeen[ui.tutFocus] = true; render(); break;
+      case 'tutGreen': {
+        var gi = +el.dataset.i;
+        if (tutMarks(2)[gi] === 2) { ui.tutPhase = 1; ui.tutPick = []; ui.tutPick[1] = 2; if (ui.tutGreenTries === 0) ui.tutScore += 1; ui.tutMsg = ''; fx('ok'); }
+        else { ui.tutGreenTries++; ui.tutMsg = 'Bu sembol gizli koddaki aynı sırada değil. Gizli kodla aynı sırada duran sembolü ara.'; fx('nope'); }
+        render(); break;
+      }
       case 'tutPick': {
         var i = +el.dataset.i, cur = ui.tutPick[i];
         ui.tutPick[i] = cur == null ? 2 : cur === 2 ? 1 : cur === 1 ? 0 : 2; render(); break;
       }
       case 'tutCheck': {
         var mk = tutMarks(ui.tut), good = 0;
-        mk.forEach(function (m, k) { if (ui.tutPick[k] === m) good++; });
-        ui.tutScore += good; ui.tutChecked = true; render(); break;
+        mk.forEach(function (m, k) { if (ui.tut === 2 && k === 1) return; if (ui.tutPick[k] === m) good++; });
+        ui.tutScore += good; ui.tutChecked = true; fx(good === (ui.tut === 1 ? 3 : 2) ? 'ok' : 'nope'); render(); break;
       }
       case 'tutNext':
-        if (ui.tut < 2) { ui.tut++; ui.tutPick = []; ui.tutChecked = false; render(); var sc = $('.scroll'); if (sc) sc.scrollTop = 0; }
+        if (ui.tut < 2) { ui.tut++; ui.tutPick = []; ui.tutChecked = false; ui.tutPhase = 0; ui.tutMsg = ''; render(); var sc = $('.scroll'); if (sc) sc.scrollTop = 0; }
         else if (route.replay) go('home');
-        else { S.tutorial = 'done'; S.tutorialScore = ui.tutScore + '/6'; save(); go('game', { ctx: { mode: 'mini' } }); }
+        else { S.tutorial = 'done'; S.tutorialScore = ui.tutScore + '/6'; save(); afterTutorial(); }
         break;
-      case 'tutSkip': S.tutorial = 'skipped'; save(); go('game', { ctx: { mode: 'mini' } }); break;
-      case 'replayTut': ui.tut = 0; ui.tutPick = []; ui.tutChecked = false; ui.tutScore = 0; go('tutorial', { replay: true }); break;
+      case 'tutSkip': S.tutorial = 'skipped'; save(); afterTutorial(); break;
+      case 'replayTut': resetTut(); go('tutorial', { replay: true }); break;
       case 'key': addSymbol(+el.dataset.i); break;
       case 'slot': { var k = +el.dataset.i; if (ui.current[k] != null) { ui.current[k] = null; render(); } break; }
       case 'del': delSymbol(); break;
@@ -693,13 +1045,19 @@
       case 'copyShare': doShare(route.ctx, true); break;
       case 'report': copyText(buildReport()).then(function (ok) { if (ok) toast('Rapor kopyalandı'); else showTextModal('Rapor', buildReport(), null); }); break;
       case 'toggleHC': S.hc = !S.hc; save(); render(); break;
+      case 'toggleSound': S.sound = !S.sound; save(); render(); if (S.sound) Sfx.play('ok'); break;
+      case 'toggleHaptics': S.haptics = !S.haptics; save(); render(); if (S.haptics) buzz('ok'); break;
+      case 'saveCard': saveCard(route.ctx); break;
+      case 'playMini': go('game', { ctx: { mode: 'mini' } }); break;
       case 'closeModal': closeModal(); break;
     }
   }
 
   /* ---------- Başlat ---------- */
   function init() {
-    app = document.getElementById('app');
+    app = document.getElementById('app'); document.title = APP;
+    var unlockOnce = function () { Sfx.unlock(); ['pointerdown', 'touchend', 'click', 'keydown'].forEach(function (ev) { document.removeEventListener(ev, unlockOnce, true); }); };
+    ['pointerdown', 'touchend', 'click', 'keydown'].forEach(function (ev) { document.addEventListener(ev, unlockOnce, true); });
     document.addEventListener('click', function (e) {
       var el = e.target.closest('[data-a]');
       if (!el || el.disabled) return;
@@ -714,17 +1072,31 @@
     });
     window.addEventListener('resize', fitBoard);
     var lastDay = todayNum();
-    setInterval(function () {
-      var cds = document.querySelectorAll('.countdown'), txt = fmtCountdown(msToMidnight());
-      for (var i = 0; i < cds.length; i++) cds[i].textContent = txt;
+    function checkDay() {
+      syncDay();
       var d = todayNum();
       if (d !== lastDay) {
         lastDay = d; S.opened[todayISO()] = true; save();
         if (route.name === 'home' || route.name === 'result') { go('home'); toast('Yeni gün, yeni kodlar!'); }
       }
+    }
+    setInterval(function () {
+      var cds = document.querySelectorAll('.countdown'), txt = fmtCountdown(msToMidnight());
+      for (var i = 0; i < cds.length; i++) cds[i].textContent = txt;
+      checkDay();
     }, 1000);
+    setInterval(function () { if (document.visibilityState === 'visible') probeClock().then(checkDay); }, 300000);
+    window.addEventListener('pageshow', function () { probeClock().then(checkDay); });
+    probeClock().then(function () { checkDay(); if (route.name === 'home') render(); });
+    window.addEventListener('storage', function (e) {
+      // Başka bir örnek (sekme / uygulama) kaydı değiştirdi: onun oyunlarını buraya al, ekranı tazele.
+      if (e.key !== STORE_KEY || !e.newValue) return;
+      var o = parseState(e.newValue); if (!o) return;
+      var hcChanged = o.hc !== S.hc; S.hc = !!o.hc; S.sound = o.sound !== false; S.haptics = o.haptics !== false;
+      if (mergeFrom(o) || hcChanged) render();
+    });
     document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible') { S.opened[todayISO()] = true; save(); if (route.name === 'home') render(); }
+      if (document.visibilityState === 'visible') { syncDay(); S.opened[todayISO()] = true; save(); checkDay(); if (route.name === 'home') render(); probeClock().then(function () { checkDay(); if (route.name === 'home') render(); }); }
     });
     startRoute();
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
@@ -732,6 +1104,6 @@
     }
   }
   // Testler için salt-okunur iç bakış
-  self.__kod = { state: function () { return S; }, report: buildReport, share: function (m) { return buildShare(m === 'mini' ? { mode: 'mini' } : todayCtx(m)); } };
+  self.__kod = { state: function () { return S; }, report: buildReport, sfx: Sfx, days: DAYS, cardPNG: function (m) { var ctx = m === 'mini' ? { mode: 'mini' } : todayCtx(m); return cardReady().then(function () { return drawCard(ctx).toDataURL('image/png'); }); }, share: function (m) { return buildShare(m === 'mini' ? { mode: 'mini' } : todayCtx(m)); } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

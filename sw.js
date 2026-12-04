@@ -1,5 +1,5 @@
 /* Kod Günü service worker: çevrimdışı çalışma. VERSION, stamp betiğiyle güncellenir. */
-var VERSION = 'fa774329dc';
+var VERSION = 'ba804c8399';
 var CACHE = 'kodgunu-' + VERSION;
 var ASSETS = [
   './', 'index.html', 'manifest.webmanifest',
