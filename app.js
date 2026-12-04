@@ -1,8 +1,9 @@
-/* Kod Günü — Aşama 1 web prototipi. Tek sayfa, çerçevesiz JS. Tüm metinler Türkçe. */
+/* KomboLock (eski adıyla Kod Günü) — web sürümü v1.2. Tek sayfa, çerçevesiz JS. Tüm metinler Türkçe.
+ * Kayıt anahtarı ('kodgunu.v1') eski oyuncuların kaydı kaybolmasın diye bilerek değiştirilmedi. */
 (function () {
   'use strict';
   var C = self.KodCore, P = self.KOD_PUZZLES, CFG = self.KOD_CONFIG;
-  var APP = CFG.appName || 'Kod Günü';              // uygulama adı tek yerden (config.js → appName)
+  var APP = CFG.appName || 'KomboLock';              // uygulama adı tek yerden (config.js → appName)
   var APP_UP = APP.toLocaleUpperCase('tr');
   var STORE_KEY = 'kodgunu.v1';
   var APP_VERSION = CFG.version;
@@ -22,11 +23,27 @@
     '<path d="M9.2 3.2h5.6v6h6v5.6h-6v6H9.2v-6h-6V9.2h6Z"/>'
   ];
   var MARK_NAMES = ['yok', 'yanlış yer', 'doğru yer'];
+  var REVEAL_STEP = 100;   // ms: her taş arası gecikme (4 taş ≈ 0,3 sn + 0,3 sn oturma)
   var NOTE_CYCLE = { olabilir: 'yok', yok: 'kesin', kesin: 'olabilir' };
 
   /* ---------- Yardımcılar ---------- */
   function $(s, r) { return (r || document).querySelector(s); }
-  function sym(i) { return '<svg class="sym s' + i + '" viewBox="0 0 24 24" aria-hidden="true">' + SYM_PATHS[i] + '</svg>'; }
+  /* Parlak "jeton" görünümü (Kasa B ikonuyla uyumlu): alt gölge + dikey degrade + üst parlama + ince kenar. Hepsi SVG (resim yok);
+   * degradeler sayfada bir kez tanımlanır (#kg0..7, #kgl, #kgr). Renk ve şekiller aynı, yalnızca hacim eklenir. */
+  var TOKEN_COLORS = ['#FF6B7A', '#4BA3FF', '#FFC44D', '#B794F6', '#3DDC97', '#FF8B3D', '#FF7AC8', '#5ED3F3'];
+  function mixHex(h, t, to) { var n = parseInt(h.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255; function m(c) { return Math.round(c + (to - c) * t); } return '#' + [m(r), m(g), m(b)].map(function (v) { return ('0' + v.toString(16)).slice(-2); }).join(''); }
+  function tokenDefs() {
+    var d = TOKEN_COLORS.map(function (c, i) { return '<linearGradient id="kg' + i + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + mixHex(c, .34, 255) + '"/><stop offset=".48" stop-color="' + c + '"/><stop offset="1" stop-color="' + mixHex(c, .3, 0) + '"/></linearGradient>'; }).join('');
+    d += '<radialGradient id="kgl" cx=".34" cy=".22" r=".64"><stop offset="0" stop-color="#fff" stop-opacity=".62"/><stop offset=".5" stop-color="#fff" stop-opacity=".1"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>' +
+      '<linearGradient id="kgr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".6"/><stop offset=".5" stop-color="#fff" stop-opacity=".04"/><stop offset="1" stop-color="#000" stop-opacity=".4"/></linearGradient>';
+    return '<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>' + d + '</defs></svg>';
+  }
+  function sym(i) {
+    var P = SYM_PATHS[i];
+    return '<svg class="sym s' + i + '" viewBox="0 0 24 24" aria-hidden="true"><g class="sh" transform="translate(0 1)" fill="#000" fill-opacity=".34">' + P + '</g><g fill="url(#kg' + i + ') ' + TOKEN_COLORS[i] + '">' + P +
+      '</g><g fill="url(#kgl)">' + P + '</g><g fill="none" stroke="url(#kgr)" stroke-width=".8">' + P + '</g></svg>';
+  }
+  if (document.body) document.body.insertAdjacentHTML('afterbegin', tokenDefs());
   function tile(symIdx, mark, extra) {
     var cls = 'tile';
     if (symIdx != null) cls += ' filled';
@@ -50,7 +67,14 @@
     dots: '<svg width="6" height="18" viewBox="0 0 6 18"><circle cx="3" cy="3" r="1.8" fill="#F3F7F6"/><circle cx="3" cy="9" r="1.8" fill="#F3F7F6"/><circle cx="3" cy="15" r="1.8" fill="#F3F7F6"/></svg>',
     plusbox: '<svg width="18" height="18" viewBox="0 0 18 18" fill="none"><rect x="1.5" y="1.5" width="15" height="15" rx="3.5" stroke="#F3F7F6" stroke-width="1.6"/><path d="M9 5.5v7M5.5 9h7" stroke="#F3F7F6" stroke-width="1.6" stroke-linecap="round"/></svg>'
   };
-  var LOGO = '<svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="12" fill="#121A1C"/><rect x=".5" y=".5" width="47" height="47" rx="11.5" fill="none" stroke="rgba(243,247,246,.12)"/><circle cx="16" cy="16" r="6" fill="#FF6B7A"/><rect x="26.5" y="10.5" width="11" height="11" rx="2" fill="#4BA3FF"/><path d="M16 26 22.6 37.4H9.4Z" fill="#FFC44D"/><path d="M32 25.4 38.6 32 32 38.6 25.4 32Z" fill="#B794F6"/></svg>';
+  /* BRAND: uygulama simgesi (CSS .logo → icons/icon-192.png) ve sözcük logosu (CSS .wordmark → icons/wordmark.svg).
+   * Görseller brand/kasa-v2/ içinden üretildi; değiştirmek için yalnızca bu dosyaları yenile. Paylaşım kartı da aynı simge + aşağıdaki yolları çizer. */
+  var LOGO = '<span class="logo" role="img" aria-label="' + APP + ' simgesi"></span>';
+  var WM_PATHS = [['#F3F7F6','M108.9 0.0 45.87 -80.96 106.81 -155.32H149.49L80.85 -74.58V-88.55L151.8 0.0ZM14.85 0.0V-155.32H49.5V0.0Z M211.85375 2.42Q195.24375 2.42 181.98875 -4.95Q168.73375000000001 -12.32 161.03375 -25.080000000000002Q153.33375 -37.84 153.33375 -53.68Q153.33375 -69.52 160.97875 -82.06Q168.62375 -94.6 181.87875000000003 -101.97Q195.13375000000002 -109.34 211.74375 -109.34Q228.46375 -109.34 241.66375 -102.025Q254.86375 -94.71 262.56375 -82.115Q270.26375 -69.52 270.26375 -53.68Q270.26375 -37.84 262.61875 -25.080000000000002Q254.97375 -12.32 241.77375 -4.95Q228.57375000000002 2.42 211.85375 2.42ZM211.74375 -28.16Q219.00375000000003 -28.16 224.50375000000003 -31.35Q230.00375000000003 -34.54 233.02875 -40.315Q236.05375 -46.09 236.05375 -53.57Q236.05375 -61.05 232.91875 -66.715Q229.78375 -72.38 224.39375 -75.57Q219.00375000000003 -78.76 211.74375 -78.76Q204.70375 -78.76 199.20375 -75.515Q193.70375 -72.27 190.62375 -66.60499999999999Q187.54375 -60.94 187.54375 -53.46Q187.54375 -46.09 190.62375 -40.315Q193.70375 -34.54 199.20375 -31.35Q204.70375 -28.16 211.74375 -28.16Z M271.258125 0.0V-106.92H304.91812500000003V0.0ZM339.678125 0.0V-62.48Q339.678125 -70.51 334.72812500000003 -75.02000000000001Q329.77812500000005 -79.53 322.40812500000004 -79.53Q317.348125 -79.53 313.388125 -77.495Q309.428125 -75.46 307.173125 -71.66499999999999Q304.91812500000003 -67.87 304.91812500000003 -62.48L291.828125 -68.2Q291.828125 -80.85 297.383125 -89.97999999999999Q302.938125 -99.11 312.39812500000005 -104.11500000000001Q321.85812500000003 -109.12 333.738125 -109.12Q344.848125 -109.12 353.813125 -104.06Q362.77812500000005 -99.0 368.058125 -89.925Q373.338125 -80.85 373.338125 -68.31V0.0ZM408.098125 0.0V-62.48Q408.098125 -70.51 403.148125 -75.02000000000001Q398.198125 -79.53 390.828125 -79.53Q385.878125 -79.53 381.86312499999997 -77.495Q377.848125 -75.46 375.593125 -71.66499999999999Q373.338125 -67.87 373.338125 -62.48L353.868125 -65.01Q354.41812500000003 -78.65 360.41312500000004 -88.495Q366.40812500000004 -98.34 376.47312500000004 -103.73Q386.53812500000004 -109.12 399.078125 -109.12Q411.28812500000004 -109.12 420.91312500000004 -103.95Q430.53812500000004 -98.78 436.14812500000005 -89.21000000000001Q441.758125 -79.64 441.758125 -66.22V0.0Z M518.320625 2.2Q507.43062499999996 2.2 498.410625 -2.255Q489.390625 -6.71 483.725625 -14.355Q478.06062499999996 -22.0 477.18062499999996 -31.46V-76.56Q478.06062499999996 -86.02 483.780625 -93.39Q489.500625 -100.76 498.520625 -104.94Q507.540625 -109.12 518.320625 -109.12Q533.500625 -109.12 545.270625 -101.86Q557.040625 -94.6 563.7506249999999 -82.005Q570.4606249999999 -69.41 570.4606249999999 -53.35Q570.4606249999999 -37.4 563.7506249999999 -24.86Q557.040625 -12.32 545.270625 -5.0600000000000005Q533.500625 2.2 518.320625 2.2ZM456.720625 0.0V-159.72H490.380625V-80.63L484.770625 -54.78L489.830625 -28.71V0.0ZM512.380625 -28.16Q519.420625 -28.16 524.810625 -31.405Q530.200625 -34.65 533.280625 -40.370000000000005Q536.360625 -46.09 536.360625 -53.46Q536.360625 -60.83 533.280625 -66.55Q530.200625 -72.27 524.755625 -75.515Q519.310625 -78.76 512.270625 -78.76Q505.230625 -78.76 499.785625 -75.515Q494.340625 -72.27 491.370625 -66.60499999999999Q488.400625 -60.94 488.400625 -53.46Q488.400625 -45.98 491.42562499999997 -40.26Q494.450625 -34.54 499.895625 -31.35Q505.340625 -28.16 512.380625 -28.16Z M632.506875 2.42Q615.896875 2.42 602.641875 -4.95Q589.386875 -12.32 581.6868750000001 -25.080000000000002Q573.986875 -37.84 573.986875 -53.68Q573.986875 -69.52 581.631875 -82.06Q589.276875 -94.6 602.531875 -101.97Q615.786875 -109.34 632.396875 -109.34Q649.116875 -109.34 662.316875 -102.025Q675.516875 -94.71 683.2168750000001 -82.115Q690.916875 -69.52 690.916875 -53.68Q690.916875 -37.84 683.271875 -25.080000000000002Q675.626875 -12.32 662.4268750000001 -4.95Q649.2268750000001 2.42 632.506875 2.42ZM632.396875 -28.16Q639.656875 -28.16 645.156875 -31.35Q650.656875 -34.54 653.681875 -40.315Q656.7068750000001 -46.09 656.7068750000001 -53.57Q656.7068750000001 -61.05 653.5718750000001 -66.715Q650.436875 -72.38 645.046875 -75.57Q639.656875 -78.76 632.396875 -78.76Q625.3568750000001 -78.76 619.8568750000001 -75.515Q614.3568750000001 -72.27 611.276875 -66.60499999999999Q608.196875 -60.94 608.196875 -53.46Q608.196875 -46.09 611.276875 -40.315Q614.3568750000001 -34.54 619.8568750000001 -31.35Q625.3568750000001 -28.16 632.396875 -28.16Z'],['#2EE9C2','M710.715625 0.0V-155.32H745.365625V0.0ZM737.335625 0.0V-30.25H814.225625V0.0Z M876.0475 2.42Q859.4375 2.42 846.1825 -4.95Q832.9275 -12.32 825.2275 -25.080000000000002Q817.5275 -37.84 817.5275 -53.68Q817.5275 -69.52 825.1725 -82.06Q832.8175 -94.6 846.0725 -101.97Q859.3275 -109.34 875.9375 -109.34Q892.6575 -109.34 905.8575000000001 -102.025Q919.0575 -94.71 926.7574999999999 -82.115Q934.4575 -69.52 934.4575 -53.68Q934.4575 -37.84 926.8125 -25.080000000000002Q919.1675 -12.32 905.9675 -4.95Q892.7675 2.42 876.0475 2.42ZM875.9375 -28.16Q883.1975 -28.16 888.6975 -31.35Q894.1975 -34.54 897.2225 -40.315Q900.2475 -46.09 900.2475 -53.57Q900.2475 -61.05 897.1125 -66.715Q893.9775 -72.38 888.5875 -75.57Q883.1975 -78.76 875.9375 -78.76Q868.8975 -78.76 863.3975 -75.515Q857.8975 -72.27 854.8175 -66.60499999999999Q851.7375 -60.94 851.7375 -53.46Q851.7375 -46.09 854.8175 -40.315Q857.8975 -34.54 863.3975 -31.35Q868.8975 -28.16 875.9375 -28.16Z M994.6206250000001 2.42Q978.0106250000001 2.42 964.6456250000001 -4.84Q951.2806250000001 -12.1 943.580625 -24.805Q935.8806250000001 -37.51 935.8806250000001 -53.35Q935.8806250000001 -69.41 943.6356250000001 -82.06Q951.3906250000001 -94.71 964.8106250000001 -102.025Q978.2306250000001 -109.34 994.9506250000001 -109.34Q1007.4906250000001 -109.34 1017.9406250000001 -104.995Q1028.390625 -100.65 1036.530625 -92.18L1015.080625 -70.62Q1011.340625 -74.69 1006.335625 -76.725Q1001.330625 -78.76 994.9506250000001 -78.76Q987.8006250000001 -78.76 982.1906250000001 -75.57Q976.580625 -72.38 973.335625 -66.77Q970.090625 -61.160000000000004 970.090625 -53.57Q970.090625 -46.09 973.335625 -40.370000000000005Q976.580625 -34.65 982.245625 -31.405Q987.9106250000001 -28.16 994.9506250000001 -28.16Q1001.6606250000001 -28.16 1006.7756250000001 -30.415Q1011.8906250000001 -32.67 1015.6306250000001 -36.96L1037.080625 -15.4Q1028.610625 -6.6 1018.105625 -2.09Q1007.600625 2.42 994.6206250000001 2.42Z M1113.865625 0.0 1076.465625 -55.44 1113.6456249999999 -106.92H1151.265625L1106.385625 -48.95L1107.485625 -62.92L1153.465625 0.0ZM1045.445625 0.0V-159.72H1079.105625V0.0Z']];
+  var WM = { x: 14.85, y: -159.72, w: 1138.62, h: 162.14 }; // sözcük logosunun kutusu
+  /** Gün numarası plakası: koyu fırçalı metal hap, ince kabartma, uçlarda perçinler, nane "#5" (Kasa B ikonuyla aynı dil). Yalnızca CSS; toplam gün sayısı hiçbir yerde gösterilmez. */
+  function plateHTML(n) { return '<span class="plate" role="img" aria-label="Gün ' + n + '"><i class="rv"></i><b>#' + n + '</b><i class="rv"></i></span>'; }
+  function wordmarkHTML(h) { return APP === 'KomboLock' ? '<span class="wordmark" role="img" aria-label="' + APP + '" style="height:' + h + 'px"></span>' : '<b>' + APP + '</b>'; }
 
   /* ---------- Tarih ---------- */
   /* Saat güvenliği: cihaz saati (a) çevrimiçiyken sunucu saatiyle doğrulanır, (b) hiçbir zaman en son görülen günden geriye gitmez.
@@ -73,7 +97,7 @@
   var memoryStore = null, storageOK = true;
   function freshState() {
     return { v: 1, created: todayISO(), addedAck: false, standalone: false, tutorial: null, tutorialScore: null,
-      mini: null, days: {}, opened: {}, shares: 0, sharedGames: {}, hc: false, sound: true, haptics: true, maxDay: 0, seenNoteHint: false };
+      mini: null, days: {}, opened: {}, shares: 0, sharedGames: {}, hc: false, sound: true, haptics: true, maxDay: 0, seenNoteHint: false, seenPlayHint: false };
   }
   function parseState(raw) {
     try { var s = raw ? JSON.parse(raw) : null; return s && s.v === 1 ? s : null; } catch (e) { return null; }
@@ -108,7 +132,7 @@
     S.sharedGames = S.sharedGames || {};
     Object.keys(o.sharedGames || {}).forEach(function (k) { if (!S.sharedGames[k]) { S.sharedGames[k] = o.sharedGames[k]; changed = true; } });
     if ((o.shares || 0) > (S.shares || 0)) { S.shares = o.shares; changed = true; }
-    ['addedAck', 'standalone', 'seenNoteHint'].forEach(function (k) { if (o[k] && !S[k]) { S[k] = true; changed = true; } });
+    ['addedAck', 'standalone', 'seenNoteHint', 'seenPlayHint'].forEach(function (k) { if (o[k] && !S[k]) { S[k] = true; changed = true; } });
     if (o.created && (!S.created || o.created < S.created)) S.created = o.created;
     return changed;
   }
@@ -118,13 +142,14 @@
       localStorage.setItem(STORE_KEY, JSON.stringify(S));
     }
     catch (e) { storageOK = false; memoryStore = JSON.stringify(S); }
+    nativeBackupWrite();
   }
   var S = load();
   if (typeof S.sound !== 'boolean') S.sound = true;
   if (typeof S.haptics !== 'boolean') S.haptics = true;
 
   /* ---------- Ses ve titreşim ---------- */
-  /* Kod Günü'nün imza sesi: "kilit açılıyor" fikri. Doğru = kısa bir tık + yukarı çıkan iki yumuşak nota (Mi5 → Si5, tam beşli);
+  /* KomboLock'un imza sesi: "kilit açılıyor" fikri. Doğru = kısa bir tık + yukarı çıkan iki yumuşak nota (Mi5 → Si5, tam beşli);
    * yanlış = yumuşak, alçak, aşağı kayan "dum" (tiz değil, kulağı yormaz); zafer = tık-tık-tık + dört notalı yükselen arpej + parıltı.
    * Hepsi WebAudio ile üretilir (dosya yok), en fazla ~1 sn, ana ses kısık. */
   var Sfx = (function () {
@@ -157,6 +182,12 @@
       nope: function (c, o, t) { pluck(c, o, t, N.G3, 0.1, 0.3, N.D3 * 1.1); },
       // ara tahmin: yumuşak tek nota; ne kadar çok doğru yer, o kadar tiz (0..3)
       step: function (c, o, t, k) { tick(c, o, t, 0.18, 1800); pluck(c, o, t + 0.01, [N.G4, N.B4, N.D5, N.E5][Math.min(3, k || 0)], 0.18, 0.26); },
+      // kilit dişlisi oturdu: kısa tık; doğru yer biraz tiz nota, yanlış yer sönük, yok neredeyse sessiz (m = 2/1/0)
+      tick: function (c, o, t, m) {
+        if (m === 2) { tick(c, o, t, 0.26, 2600); pluck(c, o, t + 0.01, N.B5, 0.12, 0.14); }
+        else if (m === 1) { tick(c, o, t, 0.2, 1900); pluck(c, o, t + 0.01, N.D5, 0.1, 0.08); }
+        else tick(c, o, t, 0.12, 1200);
+      },
       // zafer: üç tık, Mi-Sol#-Si-Mi yükselen arpej, parıltı
       win: function (c, o, t) {
         tick(c, o, t, 0.25, 2000); tick(c, o, t + 0.07, 0.25, 2400); tick(c, o, t + 0.14, 0.3, 2900);
@@ -198,7 +229,7 @@
     }
     return { unlock: unlock, play: play, render: render, names: Object.keys(SOUNDS) };
   })();
-  var HAPTIC = { ok: [18, 40, 28], bad: [70, 50, 70], nope: [40], step: [12], win: [20, 40, 20, 40, 20, 40, 70], lose: [80, 60, 80, 60, 120] };
+  var HAPTIC = { tick: [8], ok: [18, 40, 28], bad: [70, 50, 70], nope: [40], step: [12], win: [20, 40, 20, 40, 20, 40, 70], lose: [80, 60, 80, 60, 120] };
   function buzz(name) {
     if (!S.haptics) return;
     (self.__hapticLog = self.__hapticLog || []).push(name);
@@ -207,14 +238,44 @@
   }
   /** Ses + titreşim birlikte */
   function fx(name, arg) { Sfx.play(name, arg); buzz(name); }
+  /** Klasik tahmin sonucu: taşlar tek tek "oturur" (CSS --d gecikmesiyle aynı ritim), her taşta kısa tık; sonda asıl ses (adım/zafer/kayıp).
+   * Hareketi azalt ayarında hepsi anında. Girişi engellemez: yeni tahmin hemen yazılabilir. */
+  var revealToken = 0;
+  function reduceMotion() { try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; } }
+  function revealFx(marks, name, arg) {
+    var token = ++revealToken;
+    if (reduceMotion()) { fx(name, arg); return; }
+    marks.forEach(function (m, i) {
+      setTimeout(function () { if (token !== revealToken) return; Sfx.play('tick', m); if (m === 2) buzz('tick'); }, 40 + i * REVEAL_STEP + 110);
+    });
+    setTimeout(function () { if (token !== revealToken) return; fx(name, arg); }, 40 + marks.length * REVEAL_STEP + 150);
+  }
 
 
   /* ---------- Ortam ---------- */
   var ua = navigator.userAgent || '';
   var IS_IOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   var IS_ANDROID = /Android/i.test(ua);
+  /* Capacitor (Play APK) içinde mi? Orada "ana ekrana ekle" adımı, service worker ve web paylaşım yolları geçerli değil.
+   * Test için ?native=1 ile de açılabilir. */
+  var CAPJS = self.Capacitor;
+  var IS_NATIVE = !!(CAPJS && ((CAPJS.isNativePlatform && CAPJS.isNativePlatform()) || (CAPJS.getPlatform && CAPJS.getPlatform() !== 'web'))) || /[?&]native=1(&|$)/.test(location.search);
+  function plug(n) { var C2 = self.Capacitor; return (C2 && C2.Plugins && C2.Plugins[n]) || null; }
+  var bakTimer;
+  /** APK: kaydı Android'in kalıcı tercihlerine de yansıt (WebView verisi silinirse geri yüklenir). Eklenti yoksa sessizce atlar. */
+  function nativeBackupWrite() {
+    var P = IS_NATIVE && plug('Preferences'); if (!P) return;
+    clearTimeout(bakTimer);
+    bakTimer = setTimeout(function () { try { P.set({ key: STORE_KEY, value: JSON.stringify(S) }); } catch (e) { /* yoksay */ } }, 400);
+  }
+  function nativeRestore() {
+    var P = IS_NATIVE && plug('Preferences'); if (!P) return Promise.resolve();
+    try { if (localStorage.getItem(STORE_KEY)) return Promise.resolve(); } catch (e) { /* yoksay */ }
+    var get = Promise.resolve(P.get({ key: STORE_KEY })).then(function (r) { var o = r && r.value ? parseState(r.value) : null; if (o) { mergeFrom(o); save(); } });
+    return Promise.race([get, new Promise(function (res) { setTimeout(res, 900); })]).catch(function () { /* yoksay */ });
+  }
   function isStandalone() {
-    return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+    return IS_NATIVE || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
   }
   var deferredInstall = null;
   window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); deferredInstall = e; if (route.name === 'gate' || route.name === 'install') render(); });
@@ -259,17 +320,77 @@
   }
 
   /* ---------- Seri ve rapor ---------- */
+  function played(rec) { return rec && ((rec.guesses && rec.guesses.length) || (rec.tries && rec.tries.length)); }
+  /** Gün bitti: Klasik ya da Tersine’den en az biri kazandı veya kaybetti (ısınma/Mini sayılmaz). */
   function dayFinished(iso) {
     var d = S.days[iso]; if (!d) return false;
     return (d.klasik && d.klasik.status !== 'playing') || (d.tersine && d.tersine.status !== 'playing');
   }
-  function streak() {
-    var n = todayNum(), c = 0;
-    if (!dayFinished(C.isoFromDayNumber(n))) n--;
-    while (dayFinished(C.isoFromDayNumber(n))) { c++; n--; }
+  /** Gün çözüldü: Klasik ya da Tersine’den en az biri kazanıldı. */
+  function dayWon(iso) {
+    var d = S.days[iso]; if (!d) return false;
+    return (d.klasik && d.klasik.status === 'won') || (d.tersine && d.tersine.status === 'won');
+  }
+  /** Gün oynandı: o gün en az bir tahmin/deneme var (yarım oyun dahil). */
+  function dayPlayed(iso) {
+    var d = S.days[iso]; if (!d) return false;
+    return played(d.klasik) || played(d.tersine);
+  }
+  function hasResultHistory() {
+    return Object.keys(S.days || {}).some(function (iso) {
+      var d = S.days[iso] || {};
+      return (d.klasik && (d.klasik.status === 'won' || d.klasik.status === 'lost')) ||
+             (d.tersine && (d.tersine.status === 'won' || d.tersine.status === 'lost'));
+    });
+  }
+  function countBack(from, pred) {
+    var n = from, c = 0;
+    while (pred(C.isoFromDayNumber(n))) { c++; n--; }
     return c;
   }
-  function played(rec) { return rec && ((rec.guesses && rec.guesses.length) || (rec.tries && rec.tries.length)); }
+  function maxRun(pred) {
+    var best = 0, run = 0, prev = null;
+    Object.keys(S.days).filter(pred).sort().forEach(function (iso) {
+      var n = C.parseISO(iso);
+      run = prev !== null && n === prev + 1 ? run + 1 : 1;
+      prev = n;
+      if (run > best) best = run;
+    });
+    return best;
+  }
+  /** Oynama serisi: bitirdiğin ardışık günler (kazanıp kaybetmek fark etmez); atlanan günde 0 olur. */
+  function playStreak() {
+    var n = todayNum();
+    if (!dayFinished(C.isoFromDayNumber(n))) n--;
+    return countBack(n, dayFinished);
+  }
+  /** Kazanma serisi: yalnızca çözdüğün ardışık günler; kayıp veya atlanan günde 0 olur. */
+  function winStreak() {
+    var n = todayNum(), iso = C.isoFromDayNumber(n);
+    if (dayFinished(iso)) { if (!dayWon(iso)) return 0; }
+    else { n--; if (!dayWon(C.isoFromDayNumber(n))) return 0; }
+    return countBack(n, dayWon);
+  }
+  function playedDaysCount() { return Object.keys(S.days || {}).filter(dayPlayed).length; }
+  /**
+   * Üç ölçü: oynama serisi, kazanma serisi, toplam oynanan.
+   * Günlük kayıtta kazanma/kaybetme varsa tarihçeden yeniden hesaplanır (eski kayıtlarda da doğru olur).
+   * Tarihçe yoksa saklı değerler (varsa) olduğu gibi bırakılır.
+   */
+  function streaks() {
+    if (hasResultHistory()) {
+      var play = playStreak(), win = winStreak();
+      return { play: play, maxPlay: Math.max(maxRun(dayFinished), play), win: win, maxWin: Math.max(maxRun(dayWon), win), played: playedDaysCount() };
+    }
+    return {
+      play: S.playStreak || 0,
+      maxPlay: Math.max(S.maxPlayStreak || 0, S.playStreak || 0),
+      win: S.winStreak || 0,
+      maxWin: Math.max(S.maxWinStreak || 0, S.winStreak || 0),
+      played: S.playedDays || playedDaysCount()
+    };
+  }
+  function streak() { return streaks().play; }
   function buildReport() {
     var isos = Object.keys(S.days).sort();
     var playedDays = [], details = [], k = { n: 0, w: 0, half: 0 }, t = { n: 0, w: 0, half: 0 };
@@ -288,7 +409,7 @@
     var openedDays = Object.keys(S.opened).sort().map(function (iso) { return dayIndex(C.parseISO(iso)) + 1; });
     var mini = S.mini;
     var miniLine = !played(mini) ? '0' : '1 (' + (mini.status === 'won' ? 'tamamlandı, ' + mini.guesses.length + ' tahminde çözüldü' : mini.status === 'lost' ? 'tamamlandı, çözülemedi' : 'yarım') + ')';
-    var shareGames = Object.keys(S.sharedGames || {}).length;
+    var shareGames = Object.keys(S.sharedGames || {}).length, st = streaks();
     var lines = [
       APP_UP + ' rapor',
       'Oynanan günler: ' + (playedDays.length ? playedDays.join(', ') : '-'),
@@ -297,7 +418,9 @@
       'Mini: ' + miniLine,
       'Klasik: ' + k.n + ' oyun (' + k.w + ' çözüldü' + (k.half ? ', ' + k.half + ' yarım' : '') + ')',
       'Tersine: ' + t.n + ' oyun (' + t.w + ' çözüldü' + (t.half ? ', ' + t.half + ' yarım' : '') + ')',
-      'Seri: ' + streak() + ' gün',
+      'Oynanan gün: ' + st.played,
+      'Oynama serisi: ' + st.play + ' gün (en uzun ' + st.maxPlay + ')',
+      'Kazanma serisi: ' + st.win + ' gün (en uzun ' + st.maxWin + ')',
       'Öğretici: ' + (S.tutorial === 'done' ? 'tamamlandı' + (S.tutorialScore ? ' (' + S.tutorialScore + ' doğru)' : '') : S.tutorial === 'skipped' ? 'atlandı' : 'yok'),
       'Ana ekrandan açıldı: ' + (S.standalone ? 'evet' : 'hayır'),
       'Ses/titreşim: ' + (S.sound ? 'açık' : 'kapalı') + ' / ' + (S.haptics ? 'açık' : 'kapalı'),
@@ -309,8 +432,9 @@
 
   /* ---------- Paylaşım ---------- */
   function shareURL() {
+    if (CFG.shareUrl) return CFG.shareUrl;   // APK'da mağaza bağlantısı (config.js → shareUrl)
     var u = location.origin + location.pathname.replace(/index\.html$/, '');
-    return /^https?:/.test(u) ? u : '';
+    return /^https?:/.test(u) && !IS_NATIVE ? u : '';
   }
   function sq(mark) {
     if (S.hc) return mark === 2 ? '🟧' : mark === 1 ? '🟦' : '⬛';
@@ -319,8 +443,8 @@
   function buildShare(ctx) {
     var rec = gameRec(ctx), spec = specFor(ctx), head, lines = [];
     var n = ctx.idx + 1;
-    if (ctx.mode === 'mini') head = APP_UP + ' • Mini (ilk oyun)';
-    else head = APP_UP + ' #' + n + ' • ' + (ctx.mode === 'klasik' ? 'Klasik' : 'Tersine');
+    if (ctx.mode === 'mini') head = APP + ' • Mini (ilk oyun)';
+    else head = APP + ' #' + n + ' • ' + (ctx.mode === 'klasik' ? 'Klasik' : 'Tersine');
     lines.push(head);
     if (ctx.mode === 'tersine') {
       lines.push(rec.status === 'won' ? 'Çözüldü ' + rec.tries.length + '. denemede' : 'Çözülemedi');
@@ -355,6 +479,7 @@
     var mobileShare = !!(navigator.share && (IS_IOS || IS_ANDROID));
     if (viaCopyOnly || !(mobileShare || (navigator.share && navigator.canShare))) { fallbackCopy(text, key); return; }
     function done() { countShare(key); toast('Paylaşıldı'); render(); }
+    if (IS_NATIVE && plug('Share') && plug('Filesystem')) { nativeShareCard(ctx, text).then(done, function (e) { if (e && /cancel/i.test(String(e.message || e))) return; fallbackCopy(text, key); }); return; }
     function textOnly() {
       if (!mobileShare) { fallbackCopy(text, key); return; }
       navigator.share({ text: text }).then(done, function (e) { if (e && e.name === 'AbortError') return; fallbackCopy(text, key); });
@@ -366,8 +491,22 @@
       } else textOnly();
     }, textOnly);
   }
+  /** APK: kart görselini önbelleğe yaz, Android paylaşım menüsünü aç (WebView'da blob indirme ve Web Share çalışmaz).
+   * Gereken eklentiler: @capacitor/share + @capacitor/filesystem (kurulu değilse çağrılmaz, metin kopyalama devreye girer). */
+  function nativeShareCard(ctx, text) {
+    return cardBlob(ctx).then(function (blob) {
+      if (!blob) throw new Error('kart yok');
+      return new Promise(function (res, rej) { var fr = new FileReader(); fr.onload = function () { res(String(fr.result).split(',')[1]); }; fr.onerror = rej; fr.readAsDataURL(blob); });
+    }).then(function (b64) {
+      return plug('Filesystem').writeFile({ path: 'kombolock-paylasim.png', data: b64, directory: 'CACHE' });
+    }).then(function (r) {
+      var o = { title: APP, dialogTitle: 'Sonucunu paylaş', files: [r.uri] }; if (text) o.text = text;
+      return plug('Share').share(o);
+    });
+  }
   /** Görsel olarak kaydet: PNG indir (iPhone'da paylaşım menüsünden "Görüntüyü Kaydet") */
   function saveCard(ctx) {
+    if (IS_NATIVE && plug('Share') && plug('Filesystem')) { nativeShareCard(ctx, '').catch(function (e) { if (!(e && /cancel/i.test(String(e.message || e)))) toast('Görsel oluşturulamadı'); }); return; }
     cardBlob(ctx).then(function (blob) {
       if (!blob) { toast('Görsel oluşturulamadı'); return; }
       var file = fileFor(blob, ctx);
@@ -395,7 +534,7 @@
   function closeModal() { var m = $('#modal'); if (m) m.remove(); }
 
   /* ---------- Sonuç kartı (görsel) ---------- */
-  var SITE_URL = 'https://ebubekirciftel.github.io/Kod-Gunu/';
+  var SITE_URL = CFG.shareUrl || 'https://ebubekirciftel.github.io/KomboLock/';
   var CARD_SHOW_SYMBOLS = false; // true: karoların içinde semboller de görünür (oyunu bilmeyene ipucu verir, bu yüzden kapalı)
   var CARD_W = 1080, CARD_H = 1350;
   var SYM_COLORS = ['#FF6B7A', '#4BA3FF', '#FFC44D', '#B794F6', '#3DDC97', '#FF8B3D', '#FF7AC8', '#5ED3F3'];
@@ -406,39 +545,92 @@
   function drawSym(g, i, cx, cy, size, color) {
     var p = new Path2D(SYM_CANVAS[i]); g.save(); g.translate(cx - size / 2, cy - size / 2); g.scale(size / 24, size / 24); g.fillStyle = color; g.fill(p); g.restore();
   }
-  /** Karo: 2 = doğru yer (dolu renk + ✓), 1 = yanlış yer (kesik çerçeve + ↔), 0 = yok (soluk + ✕). Renk körü dostu: işaret şekille de ayrılır. */
+  /** Parlak jeton rozeti (uygulamadaki köşe rozetleriyle aynı dil): renk + şekil birlikte. kind: 2 ✓ nane · 1 ↔ kehribar · 0 ✕ gri · 'bad' ✕ kırmızı */
+  function drawBadge(g, cx, cy, r, kind) {
+    var hc = S.hc, P = {
+      2: hc ? ['#FFC77A', '#FF9F1C', '#D27A00', '#04221B'] : ['#8BF8E1', '#2EE9C2', '#11B696', '#04221B'],
+      1: hc ? ['#9AD2FF', '#3FA7FF', '#1D78CC', '#06223A'] : ['#FFE39A', '#FFC44D', '#DD9410', '#3A2600'],
+      0: ['#6B787B', '#4B5659', '#2C3538', '#F3F7F6'],
+      bad: ['#FF9AA5', '#FF6B7A', '#D14457', '#3A0A12']
+    }[kind];
+    g.save();
+    g.shadowColor = 'rgba(0,0,0,.55)'; g.shadowBlur = r * .35; g.shadowOffsetY = r * .14;
+    var gr = g.createLinearGradient(0, cy - r, 0, cy + r); gr.addColorStop(0, P[0]); gr.addColorStop(.52, P[1]); gr.addColorStop(1, P[2]);
+    g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fill(); g.shadowColor = 'transparent';
+    var hl = g.createRadialGradient(cx - r * .32, cy - r * .5, 0, cx - r * .32, cy - r * .5, r * 1.05); hl.addColorStop(0, 'rgba(255,255,255,' + (kind === 0 ? '.35' : '.7') + ')'); hl.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = hl; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fill();
+    g.lineWidth = r * .06; g.strokeStyle = 'rgba(0,0,0,.22)'; g.beginPath(); g.arc(cx, cy, r - r * .03, 0, 7); g.stroke();
+    g.strokeStyle = P[3]; g.lineCap = 'round'; g.lineJoin = 'round'; g.lineWidth = r * .15; g.beginPath();
+    var k = r / 10;   // glif 20x20 kutuda tasarlandı (CSS rozetle aynı çizgiler)
+    function pt(a, b) { return [cx + (a - 10) * k * 1.24, cy + (b - 10) * k * 1.24]; }
+    function M(a, b) { var q = pt(a, b); g.moveTo(q[0], q[1]); } function Ln(a, b) { var q = pt(a, b); g.lineTo(q[0], q[1]); }
+    if (kind === 2) { M(5.2, 10.4); Ln(8.4, 13.6); Ln(14.8, 6.8); }
+    else if (kind === 1) { M(4.5, 7.5); Ln(15.5, 7.5); M(12.5, 4.5); Ln(15.5, 7.5); Ln(12.5, 10.5); M(15.5, 13); Ln(4.5, 13); M(7.5, 10); Ln(4.5, 13); Ln(7.5, 16); }
+    else { M(6, 6); Ln(14, 14); M(14, 6); Ln(6, 14); }
+    g.stroke(); g.restore();
+  }
+  /** Karo (sonuç kartı, sembolsüz = bilgi sızdırmaz): 2 doğru yer = ince nane halka + parıltı · 1 yanlış yer = kesik kehribar çerçeve · 0 yok = soluk.
+   * Ortada uygulamadakiyle aynı parlak rozet (renk + ✓ ↔ ✕ şekli). */
   function drawMarkTile(g, x, y, s, mark, sy) {
-    var ok = S.hc ? '#FF9F1C' : '#2EE9C2', mid = S.hc ? '#3FA7FF' : '#FFC44D', ink = '#04221B', cx = x + s / 2, cy = y + s / 2;
+    var hc = S.hc, ok = hc ? '#FF9F1C' : '#2EE9C2', mid = hc ? '#3FA7FF' : '#FFC44D', cx = x + s / 2, cy = y + s / 2;
     g.save();
     if (mark === 2) {
-      rr(g, x, y, s, s, s * .24); var gr = g.createLinearGradient(x, y, x, y + s); gr.addColorStop(0, ok); gr.addColorStop(1, S.hc ? '#E08500' : '#17C8A5'); g.fillStyle = gr; g.fill();
+      g.shadowColor = hc ? 'rgba(255,159,28,.5)' : 'rgba(46,233,194,.5)'; g.shadowBlur = s * .14;
+      rr(g, x, y, s, s, s * .24); g.fillStyle = hc ? 'rgba(255,159,28,.2)' : 'rgba(46,233,194,.16)'; g.fill(); g.shadowColor = 'transparent';
+      g.lineWidth = s * .03; g.strokeStyle = ok; rr(g, x + s * .02, y + s * .02, s * .96, s * .96, s * .22); g.stroke();
     } else if (mark === 1) {
-      rr(g, x, y, s, s, s * .24); g.fillStyle = S.hc ? 'rgba(63,167,255,.22)' : 'rgba(255,196,77,.2)'; g.fill();
-      g.lineWidth = s * .055; g.strokeStyle = mid; g.setLineDash([s * .17, s * .1]); g.lineCap = 'round'; rr(g, x + s * .03, y + s * .03, s * .94, s * .94, s * .22); g.stroke(); g.setLineDash([]);
+      rr(g, x, y, s, s, s * .24); g.fillStyle = hc ? 'rgba(63,167,255,.2)' : 'rgba(255,196,77,.16)'; g.fill();
+      g.lineWidth = s * .045; g.strokeStyle = mid; g.setLineDash([s * .17, s * .1]); g.lineCap = 'round'; rr(g, x + s * .03, y + s * .03, s * .94, s * .94, s * .22); g.stroke(); g.setLineDash([]);
     } else if (mark === 0) {
-      rr(g, x, y, s, s, s * .24); g.fillStyle = 'rgba(243,247,246,.05)'; g.fill();
-      g.lineWidth = s * .03; g.strokeStyle = 'rgba(243,247,246,.22)'; rr(g, x + 2, y + 2, s - 4, s - 4, s * .22); g.stroke();
+      rr(g, x, y, s, s, s * .24); g.fillStyle = 'rgba(243,247,246,.03)'; g.fill();
+      g.lineWidth = s * .025; g.strokeStyle = 'rgba(243,247,246,.2)'; rr(g, x + 2, y + 2, s - 4, s - 4, s * .22); g.stroke();
     } else if (mark === 'bad') { // Tersine: yanlış deneme
-      rr(g, x, y, s, s, s * .24); g.fillStyle = 'rgba(255,107,122,.2)'; g.fill(); g.lineWidth = s * .05; g.strokeStyle = '#FF6B7A'; rr(g, x + 3, y + 3, s - 6, s - 6, s * .22); g.stroke();
+      rr(g, x, y, s, s, s * .24); g.fillStyle = 'rgba(255,107,122,.16)'; g.fill(); g.lineWidth = s * .04; g.strokeStyle = '#FF6B7A'; rr(g, x + 3, y + 3, s - 6, s - 6, s * .22); g.stroke();
     } else { // boş
       g.lineWidth = s * .03; g.strokeStyle = 'rgba(243,247,246,.14)'; g.setLineDash([s * .1, s * .09]); rr(g, x + 2, y + 2, s - 4, s - 4, s * .22); g.stroke();
     }
-    g.lineCap = 'round'; g.lineJoin = 'round';
-    if (CARD_SHOW_SYMBOLS && sy != null) drawSym(g, sy, cx, cy, s * .52, mark === 0 ? 'rgba(255,255,255,.35)' : SYM_COLORS[sy]);
-    else {
-      g.lineWidth = s * .09;
-      if (mark === 2) { g.strokeStyle = ink; g.beginPath(); g.moveTo(cx - s * .2, cy + s * .01); g.lineTo(cx - s * .05, cy + s * .16); g.lineTo(cx + s * .22, cy - s * .15); g.stroke(); }
-      else if (mark === 1) { g.strokeStyle = mid; g.lineWidth = s * .075; g.beginPath(); g.moveTo(cx - s * .2, cy - s * .08); g.lineTo(cx + s * .2, cy - s * .08); g.moveTo(cx + s * .1, cy - s * .18); g.lineTo(cx + s * .2, cy - s * .08); g.lineTo(cx + s * .1, cy + s * .02);
-        g.moveTo(cx + s * .2, cy + s * .14); g.lineTo(cx - s * .2, cy + s * .14); g.moveTo(cx - s * .1, cy + s * .04); g.lineTo(cx - s * .2, cy + s * .14); g.lineTo(cx - s * .1, cy + s * .24); g.stroke(); }
-      else if (mark === 0) { g.strokeStyle = 'rgba(243,247,246,.3)'; g.lineWidth = s * .06; g.beginPath(); g.moveTo(cx - s * .13, cy - s * .13); g.lineTo(cx + s * .13, cy + s * .13); g.moveTo(cx + s * .13, cy - s * .13); g.lineTo(cx - s * .13, cy + s * .13); g.stroke(); }
-      else if (mark === 'bad') { g.strokeStyle = '#FF6B7A'; g.lineWidth = s * .08; g.beginPath(); g.moveTo(cx - s * .15, cy - s * .15); g.lineTo(cx + s * .15, cy + s * .15); g.moveTo(cx + s * .15, cy - s * .15); g.lineTo(cx - s * .15, cy + s * .15); g.stroke(); }
-    }
     g.restore();
+    if (CARD_SHOW_SYMBOLS && sy != null) { g.save(); drawSym(g, sy, cx, cy, s * .52, mark === 0 ? 'rgba(255,255,255,.35)' : SYM_COLORS[sy]); g.restore(); }
+    if (mark === 2 || mark === 1 || mark === 0 || mark === 'bad') drawBadge(g, cx, cy, s * .27, mark);
+  }
+  /** Gün plakası (kart): fırçalı metal hap + perçinler + nane numara. CSS .plate ile aynı görünüm. */
+  function drawPlate(g, x, y, h, text, H) {
+    g.save(); g.font = '700 ' + Math.round(h * .5) + 'px ' + H; var tw = g.measureText(text).width, rv = h * .34, w = Math.round(tw + rv * 2 + h * .62);
+    g.shadowColor = 'rgba(0,0,0,.5)'; g.shadowBlur = h * .2; g.shadowOffsetY = h * .07;
+    var gr = g.createLinearGradient(0, y, 0, y + h); gr.addColorStop(0, '#3A4548'); gr.addColorStop(.5, '#222B2E'); gr.addColorStop(1, '#141A1C');
+    rr(g, x, y, w, h, h / 2); g.fillStyle = gr; g.fill(); g.shadowColor = 'transparent';
+    g.save(); rr(g, x, y, w, h, h / 2); g.clip(); g.strokeStyle = 'rgba(255,255,255,.035)'; g.lineWidth = 1;
+    for (var yy = y + 3; yy < y + h; yy += 4) { g.beginPath(); g.moveTo(x, yy); g.lineTo(x + w, yy); g.stroke(); } g.restore();
+    g.lineWidth = 2; g.strokeStyle = 'rgba(255,255,255,.18)'; rr(g, x + 1, y + 1, w - 2, h - 2, h / 2 - 1); g.stroke();
+    g.strokeStyle = 'rgba(0,0,0,.5)'; rr(g, x, y + 1, w, h - 1, h / 2); g.stroke();
+    [x + h * .27, x + w - h * .27].forEach(function (cx) { var cy = y + h / 2, r = h * .075, rg = g.createRadialGradient(cx - r * .3, cy - r * .3, 0, cx, cy, r * 1.3); rg.addColorStop(0, '#9AA8AB'); rg.addColorStop(1, '#3D494C'); g.fillStyle = rg; g.beginPath(); g.arc(cx, cy, r, 0, 7); g.fill(); });
+    g.fillStyle = '#2EE9C2'; g.shadowColor = 'rgba(46,233,194,.45)'; g.shadowBlur = h * .18; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillText(text, x + w / 2, y + h * .68);
+    g.restore(); return w;
+  }
+  function drawWordmark(g, x, y, h) {
+    var k = h / WM.h; g.save(); g.translate(x - WM.x * k, y - WM.y * k); g.scale(k, k);
+    WM_PATHS.forEach(function (pp) { g.fillStyle = pp[0]; g.fill(new Path2D(pp[1])); });
+    g.restore();
+  }
+  var cardLogo = null, cardLogoTried = false;
+  function loadCardLogo() {
+    if (cardLogo || cardLogoTried) return Promise.resolve();
+    cardLogoTried = true;
+    return new Promise(function (res) {
+      try {
+        var t = document.createElement('span'); t.className = 'logo'; t.style.display = 'none'; document.body.appendChild(t);
+        var m = /url\(["']?([^"')]+)["']?\)/.exec(getComputedStyle(t).backgroundImage || ''); document.body.removeChild(t);
+        if (!m) return res();
+        var im = new Image(); im.onload = function () { cardLogo = im; res(); }; im.onerror = function () { res(); }; im.src = m[1];
+        setTimeout(res, 1500);
+      } catch (e) { res(); }
+    });
   }
   function cardData(ctx) {
     var rec = gameRec(ctx), spec = specFor(ctx), won = rec.status === 'won', n = ctx.idx + 1;
     var d = { won: won, mode: ctx.mode };
-    d.modeLabel = ctx.mode === 'mini' ? 'MİNİ · ISINMA' : (ctx.mode === 'klasik' ? 'KLASİK' : 'TERSİNE') + ' · #' + n;
+    d.modeLabel = ctx.mode === 'mini' ? 'MİNİ · ISINMA' : (ctx.mode === 'klasik' ? 'KLASİK' : 'TERSİNE');
+    d.num = ctx.mode === 'mini' ? 0 : n;
     d.date = ctx.iso ? fmtDate(C.parseISO(ctx.iso)) : '';
     if (ctx.mode === 'tersine') {
       d.title = won ? 'Buldum!' : 'Bu sefer olmadı';
@@ -464,16 +656,15 @@
     var gl2 = g.createRadialGradient(CARD_W / 2, CARD_H + 100, 40, CARD_W / 2, CARD_H + 100, 800); gl2.addColorStop(0, d.won ? 'rgba(46,233,194,.14)' : 'rgba(255,107,122,.10)'); gl2.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gl2; g.fillRect(0, 0, CARD_W, CARD_H);
     // çerçeve
     g.lineWidth = 3; g.strokeStyle = 'rgba(243,247,246,.1)'; rr(g, 30, 30, CARD_W - 60, CARD_H - 60, 56); g.stroke();
-    // logo + ad
-    g.save(); g.translate(86, 84); g.scale(2.1, 2.1);
-    g.fillStyle = '#121A1C'; rr(g, 0, 0, 48, 48, 12); g.fill();
-    g.fillStyle = '#FF6B7A'; g.beginPath(); g.arc(16, 16, 6, 0, 7); g.fill();
-    g.fillStyle = '#4BA3FF'; rr(g, 26.5, 10.5, 11, 11, 2); g.fill();
-    g.fillStyle = '#FFC44D'; g.beginPath(); g.moveTo(16, 26); g.lineTo(22.6, 37.4); g.lineTo(9.4, 37.4); g.fill();
-    g.fillStyle = '#B794F6'; g.beginPath(); g.moveTo(32, 25.4); g.lineTo(38.6, 32); g.lineTo(32, 38.6); g.lineTo(25.4, 32); g.fill();
-    g.restore();
-    g.textBaseline = 'alphabetic'; g.textAlign = 'left'; g.fillStyle = '#F3F7F6'; g.font = '700 74px ' + H; g.fillText(APP, 210, 150);
-    g.fillStyle = 'rgba(243,247,246,.55)'; g.font = '500 32px ' + H; g.fillText('Günlük kod kırma', 212, 192);
+    // BRAND: logo + sözcük logosu (simge CSS .logo'dan yüklenir; sözcük logosu WM_PATHS ile çizilir)
+    g.save(); rr(g, 86, 60, 124, 124, 30); g.clip();
+    if (cardLogo) g.drawImage(cardLogo, 86, 60, 124, 124); else { g.fillStyle = '#121A1C'; g.fillRect(86, 60, 124, 124); }
+    g.restore(); g.lineWidth = 2; g.strokeStyle = 'rgba(243,247,246,.14)'; rr(g, 86, 60, 124, 124, 30); g.stroke();
+    g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+    if (APP === 'KomboLock') drawWordmark(g, 238, 78, 66);
+    if (d.num) drawPlate(g, 238 + (APP === 'KomboLock' ? 66 / WM.h * WM.w : 0) + 28, 74, 74, '#' + d.num, H);
+    else { g.fillStyle = '#F3F7F6'; g.font = '700 74px ' + H; g.fillText(APP, 238, 140); }
+    g.fillStyle = 'rgba(243,247,246,.6)'; g.font = '500 32px ' + H; g.fillText('Günlük kod kırma', 240, 178);
     // mod etiketi + tarih
     g.textAlign = 'center'; g.font = '700 38px ' + H; var tw = g.measureText(d.modeLabel).width + 70;
     rr(g, CARD_W / 2 - tw / 2, 240, tw, 72, 36); g.fillStyle = 'rgba(46,233,194,.14)'; g.fill(); g.lineWidth = 2; g.strokeStyle = 'rgba(46,233,194,.4)'; g.stroke();
@@ -498,7 +689,8 @@
   var cardCache = { key: '', blob: null, promise: null };
   function cardKey(ctx) { var rec = gameRec(ctx); return [ctx.mode, ctx.iso || 'mini', rec && rec.status, rec && ((rec.guesses || rec.tries || []).length), S.hc ? 1 : 0].join('|'); }
   function cardReady() { // yazı tipi yüklenmeden çizme
-    try { return document.fonts && document.fonts.load ? Promise.race([document.fonts.load('700 40px Outfit'), new Promise(function (r) { setTimeout(r, 1200); })]) : Promise.resolve(); } catch (e) { return Promise.resolve(); }
+    var f = Promise.resolve(); try { f = document.fonts && document.fonts.load ? Promise.race([document.fonts.load('700 40px Outfit'), new Promise(function (r) { setTimeout(r, 1200); })]) : Promise.resolve(); } catch (e) { /* yoksay */ }
+    return Promise.all([f, loadCardLogo()]);
   }
   function cardBlob(ctx) {
     var key = cardKey(ctx);
@@ -510,7 +702,7 @@
     });
     return cardCache.promise;
   }
-  function fileFor(blob, ctx) { return new File([blob], 'kod-gunu-' + (ctx.mode === 'mini' ? 'mini' : ctx.mode + '-' + (ctx.idx + 1)) + '.png', { type: 'image/png' }); }
+  function fileFor(blob, ctx) { return new File([blob], 'kombolock-' + (ctx.mode === 'mini' ? 'mini' : ctx.mode + '-' + (ctx.idx + 1)) + '.png', { type: 'image/png' }); }
   /** Önizlemeyi sonuç ekranına koy ve paylaşımı hazırla (blob önceden hazır olsun: paylaş düğmesi anında çalışsın) */
   function mountCardPreview(ctx) {
     var box = $('#cardPreview'); if (!box) return;
@@ -534,11 +726,35 @@
   var FIRST_RUN_GATE = true; // true: yeni kullanıcı önce "ana ekrana ekle" yönergesini görür (kaydın kaybolmaması için); false: doğrudan öğretici
   var route = { name: 'home' };
   var ui = { current: [], noteMode: false, reveal: -1, msg: '', msgType: '', tut: 0, tutPick: [], tutChecked: false, tutScore: 0, tutSeen: {}, tutFocus: -1, tutPhase: 0, tutGreenTries: 0, tutMsg: '', platform: IS_ANDROID ? 'android' : 'ios', badClues: [] };
-  function go(name, extra) { route = Object.assign({ name: name }, extra || {}); ui.current = []; ui.noteMode = false; ui.reveal = -1; ui.msg = ''; ui.badClues = []; render(); var sc = $('.scroll'); if (sc) sc.scrollTop = 0; }
+  /* Geri düğmesi: alt ekranlar (oyun, sonuç, yardım, ayarlar, istatistik...) tarayıcı geçmişine bir kez eklenir; geri tuşu ana sayfaya döner,
+   * ana sayfada geri tuşu uygulamadan çıkar. Capacitor'da App eklentisinin backButton olayında window.KomboLockBack() çağır (true dönerse uygulama içi geri yapıldı). */
+  var histIgnore = 0;
+  function isSub(name, r) { return { game: 1, result: 1, help: 1, settings: 1, install: 1, stats: 1 }[name] || (name === 'tutorial' && r && r.replay); }
+  function histSync(wasSub, nowSub, pop) {
+    if (pop || !window.history || !history.pushState) return;
+    try {
+      if (nowSub && !wasSub) history.pushState({ sub: 1 }, '');
+      else if (nowSub && wasSub) history.replaceState({ sub: 1 }, '');
+      else if (!nowSub && wasSub) { histIgnore++; history.back(); }
+    } catch (e) { /* yoksay */ }
+  }
+  function go(name, extra) {
+    revealToken++;
+    var wasSub = isSub(route.name, route), pop = extra && extra.__pop; if (extra) { extra = Object.assign({}, extra); delete extra.__pop; }
+    route = Object.assign({ name: name }, extra || {}); ui.current = []; ui.noteMode = false; ui.reveal = -1; ui.msg = ''; ui.badClues = [];
+    histSync(wasSub, isSub(name, route), pop);
+    render(); var sc = $('.scroll'); if (sc) sc.scrollTop = 0;
+  }
+  window.addEventListener('popstate', function () {
+    if (histIgnore > 0) { histIgnore--; return; }
+    if (isSub(route.name, route)) go('home', { __pop: true });
+  });
+  window.KomboLockBack = function () { if (isSub(route.name, route)) { go('home'); return true; } return false; };
   function startRoute() {
+    try { if (history.state && history.state.sub) history.replaceState({ sub: 0 }, ''); } catch (e) { /* yoksay */ }
     if (isStandalone()) { S.standalone = true; S.addedAck = true; }
     syncDay(); S.opened[todayISO()] = true; save();
-    if (FIRST_RUN_GATE && !S.addedAck) return go('gate');
+    if (FIRST_RUN_GATE && !IS_NATIVE && !S.addedAck) return go('gate');
     if (!S.tutorial) { resetTut(); return go('tutorial'); }
     if (S.mini && S.mini.status === 'playing') return go('game', { ctx: { mode: 'mini' } }); // eski sürümde yarım kalan ısınma
     go('home');
@@ -583,13 +799,12 @@
 
   function screenGate() {
     return '<div class="screen">' + topbar('Hoş geldin') + '<div class="scroll tut">' +
-      '<div class="center" style="margin:6px 0 14px">' + LOGO.replace('class="logo"', 'class="logo" style="width:64px;height:64px"') + '</div>' +
+      '<div class="center" style="margin:6px 0 14px">' + LOGO.replace('class="logo"', 'class="logo" style="width:72px;height:72px;margin:0 auto"') + '</div>' +
       '<h2 class="center">Önce ana ekrana ekle</h2>' +
-      '<p class="center">' + APP + ' her gün yeni bir kod verir. Kaydın kaybolmasın diye testte oyunu <b style="color:var(--text)">ana ekrandan</b> açman gerekiyor. Bir dakikanı alır.</p>' +
+      '<p class="center">' + APP + ' her gün yeni bir gizli kod verir. Kaydın (serin) kaybolmasın diye oyunu <b style="color:var(--text)">ana ekrandan</b> açmalısın. Bir dakikanı alır.</p>' +
       installSteps() +
-      '<button class="btn mt20" data-a="ackAdded">Ekledim, devam et</button>' +
-      '<p class="small dim center mt12">Bilgisayardaysan da bu düğmeyle devam edebilirsin.</p>' +
-      '</div></div>';
+      '<p class="small dim center mt12">Bilgisayardaysan da alttaki düğmeyle devam edebilirsin.</p>' +
+      '</div><div class="dock"><button class="btn" data-a="ackAdded">Ekledim, devam et</button></div></div>';
   }
 
   function screenInstall() {
@@ -637,7 +852,7 @@
       var f = ui.tutFocus, seen = Object.keys(ui.tutSeen).length, hl = -1;
       if (f >= 0) { if (marks[f] === 2) hl = f; else if (marks[f] === 1) hl = t.secret.indexOf(t.guess[f]); }
       body = kick + '<h2 class="mt8">Gizli kodu bul</h2>' +
-        '<p>Her gün gizli bir sembol dizisi var. Sen tahmin yazarsın, oyun <b style="color:var(--text)">her sembolü</b> renkle işaretler. Aşağıdaki tahminin her sembolüne dokun:</p>' +
+        '<p>Her gün gizli bir kod var: <b style="color:var(--text)">4 sembol</b>, <b style="color:var(--text)">6 tahmin hakkı</b>. Sen tahmin yazarsın, oyun <b style="color:var(--text)">her sembolü</b> renkle işaretler. Aşağıdaki tahminin her sembolüne dokun:</p>' +
         '<div class="demo" style="--tile:54px">' + secretRow(hl) +
         '<div class="demo-label mt8">Tahmin · dokun</div><div class="mark-pick">' + t.guess.map(function (s, i) {
           return '<div><button data-a="tutLearn" data-i="' + i + '" aria-label="' + (i + 1) + '. sembol, nedenini göster">' + tile(s, marks[i], f === i ? 'foc' : '') + '</button><div class="pickcap" style="color:' + (ui.tutSeen[i] ? 'var(--accent)' : '') + '">' + (ui.tutSeen[i] ? '✓ gördün' : 'dokun') + '</div></div>';
@@ -667,7 +882,7 @@
     if (st === 0) btn = seen >= 3 ? '<button class="btn" data-a="tutNext">İleri</button>' : '<button class="btn" data-a="tutNext" disabled>Dokun ve öğren (' + seen + '/3)</button>';
     else if (st === 2 && phase === 0) btn = '<button class="btn" data-a="tutNext" disabled>Önce yeşil olanı bul</button>';
     else if (!checked) btn = '<button class="btn" data-a="tutCheck" ' + (nPick === need ? '' : 'disabled') + '>Kontrol et</button>';
-    else btn = '<button class="btn" data-a="tutNext">' + (st === 2 ? (route.replay ? 'Bitir' : 'Mini oyuna başla') : 'İleri') + '</button>';
+    else btn = '<button class="btn" data-a="tutNext">' + (st === 2 ? (route.replay ? 'Bitir' : 'Oynamaya başla') : 'İleri') + '</button>';
     var skip = route.replay ? '' : (st < 2 ? '<button class="linkbtn" data-a="tutSkip">Öğreticiyi atla</button>' : '');
     return '<div class="screen">' + topbar('Nasıl oynanır', route.replay ? { back: 'home' } : {}) + '<div class="scroll tut">' + dots + body + '</div>' +
       '<div class="dock">' + btn + '<div class="center">' + skip + '</div></div></div>';
@@ -720,16 +935,16 @@
     while (ui.current.length < spec.slots) ui.current.push(null);
     var finished = rec.status !== 'playing';
     if (ctx.mode === 'tersine') return screenTersine(ctx, spec, rec, finished);
-    var title = ctx.mode === 'mini' ? 'Mini · ilk oyun' : 'Klasik #' + (ctx.idx + 1);
+    var title = ctx.mode === 'mini' ? 'Mini · ilk oyun' : 'Klasik ' + plateHTML(ctx.idx + 1);
     var left = spec.maxGuesses - rec.guesses.length;
     var right = '<div class="pill" aria-live="polite">Kalan: ' + left + '</div>';
     var back = 'home';
     var rows = '';
     for (var r = 0; r < spec.maxGuesses; r++) {
-      rows += '<div class="brow">';
+      rows += '<div class="brow" role="group" aria-label="' + (r + 1) + '. tahmin">';
       if (r < rec.guesses.length) {
         var g = rec.guesses[r], m = C.feedback(spec.secret, g);
-        for (var i = 0; i < spec.slots; i++) rows += tile(g[i], m[i], r === ui.reveal ? 'reveal" style="animation-delay:' + (i * 0.11) + 's' : '');
+        for (var i = 0; i < spec.slots; i++) rows += tile(g[i], m[i], r === ui.reveal ? 'reveal" style="--d:' + (0.04 + i * REVEAL_STEP / 1000) + 's' : '');
       } else if (r === rec.guesses.length && !finished) rows += inputRow(spec);
       else for (var j = 0; j < spec.slots; j++) rows += tile(null);
       rows += '</div>';
@@ -737,6 +952,9 @@
     var hint = '';
     if (ctx.mode === 'mini' && !S.seenNoteHint && !finished && rec.guesses.length >= 1) {
       hint = '<div class="hint"><span><b>İpucu:</b> ✎ Not’a dokun, sonra elediğin sembole bas: ✕ olarak işaretlenir. Bir daha basınca ✓ (kesin) olur.</span><button data-a="hideHint">Tamam</button></div>';
+    }
+    if (ctx.mode === 'klasik' && !S.seenPlayHint && !finished && rec.guesses.length === 0) {
+      hint = '<div class="hint play"><span>Sembollere dokunarak 4 yuvayı doldur, sonra <b>Tahmin et</b>’e bas.</span><button data-a="hidePlayHint">Tamam</button></div>';
     }
     return '<div class="screen">' + topbar(title, { back: back, right: right }) +
       '<div class="game-body"><div class="legend"><span><i class="l2"></i>doğru yer</span><span><i class="l1"></i>yanlış yer</span><span><i class="l0"></i>yok</span></div>' +
@@ -762,7 +980,7 @@
       }).join('') + '</div>';
     }
     var input = finished ? '' : '<div class="divider"></div><div class="clue-head">Kodu yaz</div><div class="brow input-row"><span class="rn"></span>' + inputRow(spec) + '<span class="rn r"></span></div>';
-    return '<div class="screen">' + topbar('Tersine #' + (ctx.idx + 1), { back: 'home', right: right }) +
+    return '<div class="screen">' + topbar('Tersine ' + plateHTML(ctx.idx + 1), { back: 'home', right: right }) +
       '<div class="game-body"><div class="legend"><span><i class="l2"></i>doğru yer</span><span><i class="l1"></i>yanlış yer</span><span><i class="l0"></i>yok</span></div>' +
       '<div class="board-wrap" id="bw" data-rows="' + (finished ? 4 : 5) + '" data-extra="' + (finished ? 40 : 76) + '" data-slots="' + spec.slots + '"><div class="clue-head">Bu 4 tahminin işaretlerine uyan <b>tek</b> kodu bul.</div><div class="board" id="board">' + clues + input + '</div>' + tries +
       '<div class="msg ' + ui.msgType + '" aria-live="polite">' + ui.msg + '</div></div>' +
@@ -799,20 +1017,20 @@
         '<button class="btn mt16" data-a="home">Günün oyunlarına geç</button>' +
         '<div id="cardPreview" class="card-prev mt16"></div>' +
         '<button class="btn mt12" data-a="share">' + ICON.share.replace(/#F3F7F6/g, '#04221B') + ' Paylaş</button>' +
-        '<div class="row2 mt12"><button class="btn secondary sm" data-a="saveCard">Görsel olarak kaydet</button><button class="btn secondary sm" data-a="viewBoard">Tahtayı gör</button></div>';
+        '<div class="row2 mt12"><button class="btn secondary sm" data-a="saveCard">' + (IS_NATIVE ? 'Görseli paylaş / kaydet' : 'Görsel olarak kaydet') + '</button><button class="btn secondary sm" data-a="viewBoard">Tahtayı gör</button></div>';
     } else {
       var other = ctx.mode === 'klasik' ? 'tersine' : 'klasik';
       var orec = gameRec(todayCtx(other));
       var otherOpen = ctx.iso === todayISO() && (!orec || orec.status === 'playing') && inTable(ctx.idx);
-      html += '<div id="cardPreview" class="card-prev mt16"></div>' +
-        '<button class="btn mt12" data-a="share">' + ICON.share.replace(/#F3F7F6/g, '#04221B') + ' Paylaş</button>' +
-        '<div class="row2 mt12"><button class="btn secondary sm" data-a="saveCard">Görsel olarak kaydet</button><button class="btn secondary sm" data-a="copyShare">Metni kopyala</button></div>' +
-        '<button class="btn secondary sm mt12" data-a="viewBoard">Tahtayı gör</button>' +
+      html += '<button class="btn mt16" data-a="share">' + ICON.share.replace(/#F3F7F6/g, '#04221B') + ' Paylaş</button>' +
         (otherOpen ? '<button class="btn secondary mt12" data-a="play" data-v="' + other + '">Sırada: ' + (other === 'klasik' ? 'Klasik' : 'Tersine') + ' →</button>' : '') +
-        '<button class="btn ghost mt12" data-a="home">Ana sayfa</button>' +
-        '<p class="center small dim mt12">Yeni kodlara kalan: <span class="countdown">' + fmtCountdown(msToMidnight()) + '</span></p>';
+        '<p class="center small dim mt12">Yeni kodlara kalan: <span class="countdown">' + fmtCountdown(msToMidnight()) + '</span></p>' +
+        '<div id="cardPreview" class="card-prev mt16"></div>' +
+        '<div class="row2 mt12"><button class="btn secondary sm" data-a="saveCard">' + (IS_NATIVE ? 'Görseli paylaş / kaydet' : 'Görsel olarak kaydet') + '</button><button class="btn secondary sm" data-a="copyShare">Metni kopyala</button></div>' +
+        '<div class="row2 mt12"><button class="btn secondary sm" data-a="viewBoard">Tahtayı gör</button><button class="btn secondary sm" data-a="stats">İstatistikler</button></div>' +
+        '<button class="btn ghost mt12" data-a="home">Ana sayfa</button>';
     }
-    var t = ctx.mode === 'mini' ? 'Mini sonucu' : (ctx.mode === 'klasik' ? 'Klasik' : 'Tersine') + ' #' + (ctx.idx + 1);
+    var t = ctx.mode === 'mini' ? 'Mini sonucu' : (ctx.mode === 'klasik' ? 'Klasik' : 'Tersine') + ' ' + plateHTML(ctx.idx + 1);
     return '<div class="screen">' + topbar(t, { back: 'home' }) + '<div class="scroll">' + html + '</div></div>';
   }
   function inTable(idx) { return idx >= 0 && idx < DAYS; }
@@ -834,23 +1052,24 @@
 
   function screenHome() {
     var n = todayNum(), idx = dayIndex(n);
-    var sub = inTable(idx) ? '#' + (idx + 1) + ' · Günlük kod kırma' : 'Günlük kod kırma';
-    var head = '<div class="home-head">' + LOGO + '<div class="t"><b>' + APP + '</b><span>' + sub + '</span></div>' +
+    var sub = inTable(idx) ? plateHTML(idx + 1) : '';
+    var head = '<div class="home-head">' + LOGO + '<div class="t">' + wordmarkHTML(22) + (sub ? '<span>' + sub + '</span>' : '') + '</div>' +
       '<button class="icon-btn" data-a="help" aria-label="Nasıl oynanır">' + ICON.help + '</button>' +
       '<button class="icon-btn" data-a="settings" aria-label="Ayarlar">' + ICON.gear + '</button></div>';
     var day;
     if (idx < 0) {
-      day = '<div class="card daycard"><div class="kicker">Test yakında</div><div class="date">' + fmtDate(START) + '</div><p class="muted small">Günlük oyunlar bu tarihte başlıyor. O gün buradan Klasik ve Tersine’yi oynayabilirsin.</p></div>';
+      day = '<div class="card daycard"><div class="kicker">Yakında</div><div class="date">' + fmtDate(START) + '</div><p class="muted small">Günlük oyunlar bu tarihte başlıyor. O gün Klasik ve Tersine burada olacak.</p></div>';
     } else if (idx >= DAYS) {
-      day = '<div class="card daycard ended"><div class="kicker">Test haftası bitti</div><div class="date">Hepsini oynadın!</div><p class="muted small">Yayınlanmış ' + DAYS + ' günlük kodun hepsi bitti. Yeni kodlar için uygulamayı güncelle: kapatıp ana ekran simgesinden yeniden aç. Test sürecindeysen raporunu <b>Ayarlar</b>’dan kopyalayabilirsin.</p></div>';
+      day = '<div class="card daycard ended"><div class="kicker">Hepsi bitti</div><div class="date">Hepsini oynadın!</div><p class="muted small">Şu an yayınlanmış tüm kodları bitirdin. Yeni kodlar için uygulamayı güncelle' + (IS_NATIVE ? ' (Google Play).' : ': kapatıp ana ekran simgesinden yeniden aç.') + '</p></div>';
     } else {
-      day = '<div class="card daycard"><div class="kicker">Günün oyunları</div><div class="date">' + fmtDate(n) + '</div><div class="small muted" style="margin-bottom:14px">' + weekday(n) + ' · ' + (idx + 1) + '. gün / ' + DAYS + '</div>' +
+      day = '<div class="card daycard"><div class="kicker">Günün oyunları</div><div class="date">' + fmtDate(n) + '</div><div class="small muted" style="margin-bottom:14px">' + weekday(n) + '</div>' +
         modeRow('klasik', idx) + '<div class="divider" style="margin:14px 0"></div>' + modeRow('tersine', idx) + '</div>';
     }
-    var stats = '<div class="stats"><div class="stat"><span class="si">' + ICON.flame + '</span><div><b id="streak">' + streak() + '</b><span>gün seri</span></div></div>' +
+    var st = streaks();
+    var stats = '<div class="stats"><button class="stat" data-a="stats" style="text-align:left;color:inherit" aria-label="İstatistikler. Oynama serisi: ' + st.play + ' gün"><span class="si">' + ICON.flame + '</span><div><b id="streak">' + st.play + '</b><span>gün seri ›</span></div></button>' +
       '<div class="stat"><span class="si" style="background:var(--accent-soft)">' + ICON.clock + '</span><div><b class="countdown" style="font-size:18px">' + fmtCountdown(msToMidnight()) + '</b><span>yeni kodlara</span></div></div></div>';
-    var warn = (!S.standalone && !isStandalone()) ? '<button class="explain" style="width:100%;text-align:left;margin-top:12px" data-a="install"><b>Ana ekrandan açmıyorsun.</b> Kaydın kaybolmasın diye oyunu ana ekrandaki simgeden aç. Nasıl? →</button>' : '';
-    var warmup = (!S.mini || S.mini.status === 'playing') ? '<button class="linkbtn" style="display:block;margin:10px auto 0" data-a="playMini">Isınma oyunu: Mini (3 sembol) →</button>' : '';
+    var warn = (!IS_NATIVE && !S.standalone && !isStandalone()) ? '<button class="explain" style="width:100%;text-align:left;margin-top:12px" data-a="install"><b>Ana ekrandan açmıyorsun.</b> Kaydın kaybolmasın diye oyunu ana ekrandaki simgeden aç. Nasıl? →</button>' : '';
+    var warmup = (!S.mini || S.mini.status === 'playing') ? '<button class="linkbtn" style="display:block;margin:10px auto 0" data-a="playMini">Isınma oyunu: Mini →</button>' : '';
     var clk = clockSuspect() ? '<div class="warnbox"><b>Telefonunun saati yanlış görünüyor.</b> Oyun doğru güne göre çalışıyor; bugünün kodları ve serin bundan etkilenmez.</div>' : '';
     var store = storageOK ? '' : '<div class="warnbox">Bu tarayıcı kayıt tutmaya izin vermiyor (gizli sekme olabilir). Oyunlar kapatınca silinir.</div>';
     return '<div class="screen">' + head + '<div class="scroll">' + store + clk + day + stats + warn +
@@ -866,13 +1085,58 @@
       '<div class="li">' + tile(4, 2) + '<div><b>Yeşil:</b> doğru yerde.</div></div>' +
       '<div class="li">' + tile(0, 1) + '<div><b>Sarı:</b> kodda var, başka yerde.</div></div>' +
       '<div class="li">' + tile(1, 0) + '<div><b>Soluk:</b> kodda yok ya da o kadar tane yok.</div></div></div>' +
+      '<div class="explain"><b>Renk körü dostu:</b> Her işaretin köşesinde şekil de var: <b>✓</b> doğru yer, <b>↔</b> yanlış yer, <b>✕</b> yok. Ayarlar’dan yüksek kontrast renklerini de açabilirsin.</div>' +
       '<div class="explain"><b>Tekrarlı semboller:</b> Önce doğru yerdekiler sayılır. Sonra soldan sağa, kodda kalan kopya sayısı kadar sembol sarı olur; fazlası soluk kalır.</div>' +
       '<p class="mt16"><b style="color:var(--text)">Tersine:</b> Oyun sana 4 hazır tahmin ve işaretlerini verir. Hepsine uyan <b style="color:var(--text)">tek</b> kodu bul. 3 deneme hakkın var; yanlışta oyun, kodunun hangi ipucuyla çeliştiğini söyler.</p>' +
       '<p class="mt16"><b style="color:var(--text)">✎ Not aracı:</b> Not’a dokun, sonra sembollere bas: olabilir → yok ✕ → kesin ✓. Sadece senin için bir hatırlatmadır.</p>' +
+      '<p class="mt16"><b style="color:var(--text)">İlk tahmin için ipucu:</b> 4 farklı sembolle başla. Hangi sembollerin kodda olduğunu en hızlı böyle öğrenirsin.</p>' +
       '<p class="mt16"><b style="color:var(--text)">Kaybedersen:</b> Kod hemen gösterilir ve son hamlede kaç olasılık kaldığı yazılır.</p>' +
-      '<p class="mt16"><b style="color:var(--text)">Seri:</b> Klasik ya da Tersine’den en az birini bitirdiğin her gün serini bir artırır.</p>' +
+      '<p class="mt16"><b style="color:var(--text)">Seriler:</b> <b style="color:var(--text)">Oynama serisi</b>, Klasik ya da Tersine’den en az birini bitirdiğin ardışık günlerdir (kazansan da kaybetsen de artar; bir gün atlarsan sıfırlanır). <b style="color:var(--text)">Kazanma serisi</b> yalnızca çözdüğün günlerde artar; kaybedersen veya bir gün atlarsan sıfırlanır. Ana sayfadaki alev, oynama serisidir.</p>' +
       '<button class="btn secondary mt20" data-a="replayTut">Öğreticiyi tekrar izle</button>' +
       '</div></div>';
+  }
+
+
+  /* ---------- İstatistikler (kayıttan türetilir; yeni veri saklamaz) ---------- */
+  function statsData() {
+    var k = { n: 0, w: 0, dist: [0, 0, 0, 0, 0, 0], x: 0 }, t = { n: 0, w: 0, dist: [0, 0, 0], x: 0 };
+    Object.keys(S.days).sort().forEach(function (iso) {
+      var d = S.days[iso];
+      if (d.klasik && d.klasik.status !== 'playing') {
+        k.n++; if (d.klasik.status === 'won') { k.w++; var gi = Math.min(6, d.klasik.guesses.length) - 1; if (gi >= 0) k.dist[gi]++; } else k.x++;
+      }
+      if (d.tersine && d.tersine.status !== 'playing') {
+        t.n++; if (d.tersine.status === 'won') { t.w++; var ti = Math.min(3, d.tersine.tries.length) - 1; if (ti >= 0) t.dist[ti]++; } else t.x++;
+      }
+    });
+    var tot = k.n + t.n, won = k.w + t.w, st = streaks();
+    return { k: k, t: t, tot: tot, pct: tot ? Math.round(100 * won / tot) : 0, st: st };
+  }
+  function bars(dist, x, labels) {
+    var max = Math.max.apply(null, dist.concat([x, 1]));
+    var rows = dist.map(function (v, i) { return barRow(labels[i], v, max, false); });
+    rows.push(barRow('✕', x, max, true));
+    return '<div class="bars">' + rows.join('') + '</div>';
+  }
+  function barRow(label, v, max, bad) {
+    return '<div class="bar-row"><span class="bl">' + label + '</span><span class="bt"><i class="' + (bad ? 'bad' : '') + '" style="width:' + (v ? Math.max(6, Math.round(100 * v / max)) : 0) + '%"></i></span><span class="bv">' + v + '</span></div>';
+  }
+  function screenStats() {
+    var d = statsData(), body;
+    if (!d.st.played && !d.tot) {
+      body = '<div class="explain center" style="margin-top:8px"><b>Henüz oynadığın gün yok.</b><br>İlk Klasik ya da Tersine oyununu bitirdiğinde istatistiklerin burada görünür.</div>';
+    } else {
+      body = '<div class="statgrid">' +
+        '<div><b id="statPlayed">' + d.st.played + '</b><span>toplam oynanan</span></div><div><b id="statPct">%' + d.pct + '</b><span>çözme oranı</span></div></div>' +
+        '<h3 class="h sect">Oynama serisi</h3>' +
+        '<div class="statgrid"><div><b id="playStreak">' + d.st.play + '</b><span>şimdiki</span></div><div><b id="maxPlayStreak">' + d.st.maxPlay + '</b><span>en uzun</span></div></div>' +
+        '<h3 class="h sect">Kazanma serisi</h3>' +
+        '<div class="statgrid"><div><b id="winStreak">' + d.st.win + '</b><span>şimdiki</span></div><div><b id="maxWinStreak">' + d.st.maxWin + '</b><span>en uzun</span></div></div>' +
+        '<h3 class="h sect">Klasik · kaç tahminde çözdün</h3>' + (d.k.n ? bars(d.k.dist, d.k.x, ['1', '2', '3', '4', '5', '6']) : '<p class="small dim">Henüz Klasik bitirmedin.</p>') +
+        '<h3 class="h sect">Tersine · kaçıncı denemede buldun</h3>' + (d.t.n ? bars(d.t.dist, d.t.x, ['1', '2', '3']) : '<p class="small dim">Henüz Tersine bitirmedin.</p>') +
+        '<p class="small dim center mt16">Mini ısınma oyunu istatistiklere dahil değildir. Oynama serisi kazansa da kaybetse de artar; kazanma serisi yalnızca çözdüğün günlerde artar. Bir gün atlarsan ikisi de sıfırlanır. Toplam oynanan sıfırlanmaz.</p>';
+    }
+    return '<div class="screen">' + topbar('İstatistikler', { back: 'home' }) + '<div class="scroll">' + body + '</div></div>';
   }
 
   function screenSettings() {
@@ -881,12 +1145,14 @@
       '<button class="set-row" style="width:100%;text-align:left" data-a="toggleSound" role="switch" aria-checked="' + S.sound + '"><span>Ses<small>Doğru ve yanlış tahmin sesleri</small></span><span class="switch' + (S.sound ? ' on' : '') + '"></span></button>' +
       '<button class="set-row" style="width:100%;text-align:left" data-a="toggleHaptics" role="switch" aria-checked="' + S.haptics + '"><span>Titreşim<small>' + (navigator.vibrate ? 'Sonuçlarda hafif titreşim' : 'Bu cihaz titreşimi desteklemiyor') + '</small></span><span class="switch' + (S.haptics ? ' on' : '') + '"></span></button>' +
       '<button class="set-row" style="width:100%;text-align:left" data-a="toggleHC" role="switch" aria-checked="' + S.hc + '"><span>Yüksek kontrast<small>Yeşil yerine turuncu, sarı yerine mavi</small></span><span class="switch' + (S.hc ? ' on' : '') + '"></span></button>' +
-      '<button class="set-row" style="width:100%;text-align:left" data-a="install"><span>Ana ekrana ekleme yönergesi<small>iPhone ve Android adımları</small></span><span>›</span></button>' +
+      '<button class="set-row" style="width:100%;text-align:left" data-a="stats"><span>İstatistikler<small>Oynanan gün, çözme oranı, oynama ve kazanma serisi</small></span><span>›</span></button>' +
+      (IS_NATIVE ? '' : '<button class="set-row" style="width:100%;text-align:left" data-a="install"><span>Ana ekrana ekleme yönergesi<small>iPhone ve Android adımları</small></span><span>›</span></button>') +
       '<button class="set-row" style="width:100%;text-align:left" data-a="replayTut"><span>Öğreticiyi tekrar izle</span><span>›</span></button>' +
+      (CFG.privacyUrl ? '<button class="set-row" style="width:100%;text-align:left" data-a="privacy"><span>Gizlilik politikası</span><span>›</span></button>' : '') +
       '</div>' +
-      '<div class="kicker" style="margin:18px 4px 8px">Test</div>' +
-      '<div class="card" style="padding:4px 16px"><button class="set-row" style="width:100%;text-align:left" data-a="report"><span>Rapor kopyala<small>Test anketi için: oynadığın günleri ve paylaşımlarını tek metinde toplar</small></span><span>›</span></button></div>' +
-      '<p class="small dim center mt16">' + APP + ' · web sürümü · sürüm ' + APP_VERSION + '<br>Reklam, satın alma, hesap ve takip yoktur. Kayıt yalnızca bu telefonda tutulur.</p>' +
+      (IS_NATIVE ? '' : '<div class="kicker" style="margin:18px 4px 8px">Test</div>' +
+      '<div class="card" style="padding:4px 16px"><button class="set-row" style="width:100%;text-align:left" data-a="report"><span>Rapor kopyala<small>Test anketi için: oynadığın günleri ve paylaşımlarını tek metinde toplar</small></span><span>›</span></button></div>') +
+      '<p class="small dim center mt16">' + APP + ' · sürüm ' + APP_VERSION + '<br>Reklam, satın alma, hesap ve takip yoktur. Kayıt yalnızca bu cihazda tutulur.</p>' +
       '</div></div>';
   }
 
@@ -904,8 +1170,10 @@
       case 'result': html = screenResult(); break;
       case 'help': html = screenHelp(); break;
       case 'settings': html = screenSettings(); break;
+      case 'stats': html = screenStats(); break;
       default: html = screenHome();
     }
+    if (S.hc && (route.name === 'tutorial' || route.name === 'help')) html = html.replace(/Yeşil/g, 'Turuncu').replace(/yeşil/g, 'turuncu').replace(/Sarı/g, 'Mavi').replace(/sarı/g, 'mavi'); // yüksek kontrastta renk adları da değişsin
     app.innerHTML = html;
     ui.reveal = -1; // açılış animasyonu yalnızca bir kez oynar
     if (route.name === 'result') mountCardPreview(route.ctx);
@@ -967,12 +1235,12 @@
       return;
     }
     if (rec.guesses.some(function (g) { return sameCode(g, guess); })) { setMsg('Bu tahmini zaten yaptın.', 'err'); render(); shakeBoard(); fx('nope'); return; }
-    rec.guesses.push(guess);
+    rec.guesses.push(guess); S.seenPlayHint = true;
     ui.current = []; ui.reveal = rec.guesses.length - 1; setMsg('');
     var m = C.feedback(spec.secret, guess);
     if (C.isWin(m)) rec.status = 'won';
     else if (rec.guesses.length >= spec.maxGuesses) { rec.status = 'lost'; rec.remaining = remainingAfter(spec, rec.guesses); }
-    fx(rec.status === 'won' ? 'win' : rec.status === 'lost' ? 'lose' : 'step', m.filter(function (x) { return x === C.OK; }).length);
+    revealFx(m, rec.status === 'won' ? 'win' : rec.status === 'lost' ? 'lose' : 'step', m.filter(function (x) { return x === C.OK; }).length);
     finishCommon(ctx, rec);
   }
   function finishCommon(ctx, rec) {
@@ -981,7 +1249,7 @@
     save(); render();
     if (rec.status !== 'playing') {
       var token = ++finishToken;
-      setTimeout(function () { if (token === finishToken && route.name === 'game' && route.ctx === ctx) go('result', { ctx: ctx }); }, 1300);
+      setTimeout(function () { if (token === finishToken && route.name === 'game' && route.ctx === ctx) go('result', { ctx: ctx }); }, ctx.mode === 'tersine' ? 1300 : 1600);
     }
   }
   var finishToken = 0;
@@ -1038,6 +1306,9 @@
       case 'submit': submit(); break;
       case 'noteMode': ui.noteMode = !ui.noteMode; render(); break;
       case 'hideHint': S.seenNoteHint = true; save(); render(); break;
+      case 'hidePlayHint': S.seenPlayHint = true; save(); render(); break;
+      case 'stats': go('stats'); break;
+      case 'privacy': window.open(CFG.privacyUrl, '_blank'); break;
       case 'toResult': go('result', { ctx: route.ctx }); break;
       case 'viewBoard': go('game', { ctx: route.ctx }); break;
       case 'play': play(el.dataset.v); break;
@@ -1078,6 +1349,7 @@
       if (d !== lastDay) {
         lastDay = d; S.opened[todayISO()] = true; save();
         if (route.name === 'home' || route.name === 'result') { go('home'); toast('Yeni gün, yeni kodlar!'); }
+        else if (route.name === 'game' && route.ctx && route.ctx.iso && route.ctx.iso !== todayISO()) toast('Yeni gün başladı. Bu oyunu bitirebilirsin; yeni kodlar ana sayfada.', 4200);
       }
     }
     setInterval(function () {
@@ -1098,12 +1370,18 @@
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') { syncDay(); S.opened[todayISO()] = true; save(); checkDay(); if (route.name === 'home') render(); probeClock().then(function () { checkDay(); if (route.name === 'home') render(); }); }
     });
-    startRoute();
-    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+    try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* yoksay */ } // kaydı tarayıcı temizliğinden koru (izin verilirse)
+    nativeRestore().then(function () { startRoute(); hideSplash(); });
+    if (!IS_NATIVE && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       navigator.serviceWorker.register('sw.js').catch(function () { /* çevrimdışı çalışmaz ama oyun çalışır */ });
     }
   }
+  /** BRAND: açılış ekranı index.html'de #splash olarak durur; uygulama hazır olunca (beklemeden) soluklaşıp kalkar. */
+  function hideSplash() {
+    var sp = document.getElementById('splash'); if (!sp) return;
+    sp.classList.add('hide'); setTimeout(function () { if (sp.parentNode) sp.parentNode.removeChild(sp); }, 320);
+  }
   // Testler için salt-okunur iç bakış
-  self.__kod = { state: function () { return S; }, report: buildReport, sfx: Sfx, days: DAYS, cardPNG: function (m) { var ctx = m === 'mini' ? { mode: 'mini' } : todayCtx(m); return cardReady().then(function () { return drawCard(ctx).toDataURL('image/png'); }); }, share: function (m) { return buildShare(m === 'mini' ? { mode: 'mini' } : todayCtx(m)); } };
+  self.__kod = { state: function () { return S; }, report: buildReport, streaks: streaks, days: DAYS, sfx: Sfx, cardPNG: function (m) { var ctx = m === 'mini' ? { mode: 'mini' } : todayCtx(m); return cardReady().then(function () { return drawCard(ctx).toDataURL('image/png'); }); }, share: function (m) { return buildShare(m === 'mini' ? { mode: 'mini' } : todayCtx(m)); } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

@@ -1,14 +1,14 @@
 {
-  "name": "Kod Günü",
-  "short_name": "Kod Günü",
-  "description": "Her gün yeni bir kod. Sembolleri tahmin et, gizli kodu kır.",
+  "name": "KomboLock",
+  "short_name": "KomboLock",
+  "description": "KomboLock: her gün yeni bir gizli kod. Sembolleri tahmin et, kilidi aç.",
   "lang": "tr",
   "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#070B0C",
+  "background_color": "#050809",
   "theme_color": "#070B0C",
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },

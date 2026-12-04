@@ -2,27 +2,30 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<title>Kod Günü</title>
-<meta name="description" content="Her gün yeni bir kod. Sembolleri tahmin et, gizli kodu kır.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5">
+<title>KomboLock</title>
+<meta name="description" content="KomboLock: her gün yeni bir gizli kod. Sembolleri tahmin et, kilidi aç.">
 <meta name="theme-color" content="#070B0C">
 <meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Kod Günü">
+<meta name="apple-mobile-web-app-title" content="KomboLock">
 <meta name="format-detection" content="telephone=no">
 <link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="Outfit.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="styles.css?v=ba804c8399">
+<link rel="stylesheet" href="styles.css?v=cea18cb721">
 </head>
 <body>
-<div id="app"><noscript><p style="padding:24px">Kod Günü için JavaScript açık olmalı.</p></noscript></div>
-<script src="config.js?v=ba804c8399"></script>
-<script src="core.js?v=ba804c8399"></script>
-<script src="puzzles.js?v=ba804c8399"></script>
-<script src="app.js?v=ba804c8399"></script>
+<!-- BRAND: açılış ekranı (splash). Simge ve sözcük logosu styles.css içindeki #splash .mark / .wm kurallarından gelir (icon-192.png, wordmark.svg). Uygulama hazır olunca app.js → hideSplash kaldırır. -->
+<div id="splash" aria-hidden="true"><div class="mark"></div><div class="wm"></div></div>
+<div id="app"><noscript><p style="padding:24px">KomboLock için JavaScript açık olmalı.</p></noscript></div>
+<script src="config.js?v=cea18cb721"></script>
+<script src="core.js?v=cea18cb721"></script>
+<script src="puzzles.js?v=cea18cb721"></script>
+<script src="app.js?v=cea18cb721"></script>
 </body>
 </html>
