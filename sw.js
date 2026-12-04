@@ -1,5 +1,5 @@
 /* KomboLock service worker: çevrimdışı çalışma. VERSION, stamp betiğiyle güncellenir. */
-var VERSION = 'cea18cb721';
+var VERSION = '6e9615cbb9';
 var CACHE = 'kombolock-' + VERSION;   // eski 'kodgunu-' önbellekleri activate'te silinir
 var ASSETS = [
   './', 'index.html', 'manifest.webmanifest',

@@ -55,7 +55,7 @@
   var ICON = {
     back: '<svg viewBox="0 0 18 18" fill="none"><path d="M11.2 3.5 5.7 9l5.5 5.5" stroke="#F3F7F6" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
     help: '<svg viewBox="0 0 18 18" fill="none"><path d="M6.6 6.6a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .8-1 1.5v.5" stroke="#F3F7F6" stroke-width="1.8" stroke-linecap="round"/><circle cx="9" cy="13.8" r="1.05" fill="#F3F7F6"/></svg>',
-    gear: '<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3.2" stroke="#F3F7F6" stroke-width="1.8"/><path d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3 5.5 5.5" stroke="#F3F7F6" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    gear: '<svg class="menu-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 7h14M7 12h10M5 17h14" stroke="#F3F7F6" stroke-width="2.25" stroke-linecap="round"/></svg>',
     flame: '<svg width="20" height="22" viewBox="0 0 20 22" fill="none"><path d="M10.2 1.4c.3 3.2-1.5 4.9-1.5 4.9 2.6-.2 4.6-1.9 5.4-3.3 2.8 2.6 4.4 5.4 4.4 8.6 0 4.8-3.6 8.4-8.4 8.4S1.7 16.4 1.7 11.6c0-3.4 1.7-6.2 3.6-8 0 0 1.7 2.6 2.5 3.4C8.2 4.6 9.2 2.8 10.2 1.4Z" fill="#FF8B3D"/></svg>',
     clock: '<svg width="20" height="20" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.6" stroke="#2EE9C2" stroke-width="1.8"/><path d="M10 5.8V10l2.8 1.8" stroke="#2EE9C2" stroke-width="1.8" stroke-linecap="round"/></svg>',
     grid: '<svg viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="7.5" height="7.5" rx="2" fill="#2EE9C2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2" fill="#FFC44D"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2" fill="rgba(243,247,246,.3)"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2" fill="#2EE9C2"/></svg>',
@@ -74,6 +74,140 @@
   var WM = { x: 14.85, y: -159.72, w: 1138.62, h: 162.14 }; // sözcük logosunun kutusu
   /** Gün numarası plakası: koyu fırçalı metal hap, ince kabartma, uçlarda perçinler, nane "#5" (Kasa B ikonuyla aynı dil). Yalnızca CSS; toplam gün sayısı hiçbir yerde gösterilmez. */
   function plateHTML(n) { return '<span class="plate" role="img" aria-label="Gün ' + n + '"><i class="rv"></i><b>#' + n + '</b><i class="rv"></i></span>'; }
+  function homeDayTag(n) {
+    return '<span class="day-tag" aria-label="' + n + '. gün"><span class="day-tag-k">Gün</span><span class="day-tag-n">' + n + '</span></span>';
+  }
+  var FLAME_PATH = 'M12 1.6c.9 4.4-2.4 7-2.7 10.2 2.3-1.7 4.6-3.8 5.8-6.4 3.3 3.1 5.6 6.8 5.6 10.9 0 5.2-3.9 9.3-8.7 9.3S3.3 21.5 3.3 16.3c0-4.4 2.3-8 5.2-10.7 0 0 1.4 2.9 2.3 4.8.3-3.1.7-6.2 1.2-8.8Z';
+  var FLAME_CORE = 'M12 13.2c.4 1.6-.8 2.8-.8 4.3 1-.8 2.1-1.8 2.5-3 1.5 1.5 2.5 3.3 2.5 5.2 0 2.7-1.9 4.6-4.2 4.6s-4.2-1.9-4.2-4.6c0-2.1 1.1-3.8 2.6-5.2 0 0 .6 1.1 1 1.9.1-1.5.3-2.6.6-3.2Z';
+  function svgFlameB(cold) {
+    var fill = cold ? '#D5DDDE' : '#FFF6D0';
+    return '<svg class="flame-b" viewBox="0 0 24 28" aria-hidden="true"><path d="' + FLAME_PATH + '" fill="' + fill + '"/><path d="' + FLAME_CORE + '" fill="' + (cold ? '#4B5659' : '#FF8B3D') + '" opacity=".85"/></svg>';
+  }
+  function weekStripHTML(play) {
+    var today = todayNum();
+    var dow = new Date(today * 86400000).getUTCDay();
+    var monday = today - ((dow + 6) % 7);
+    var short = ['Pz', 'Pt', 'Sa', 'Ça', 'Pe', 'Cu', 'Ct'];
+    var cells = [], i, n, iso, d, cls, title;
+    for (i = 0; i < 7; i++) {
+      n = monday + i;
+      iso = C.isoFromDayNumber(n);
+      d = new Date(n * 86400000);
+      cls = 'wd';
+      if (n > today) { cls += ' is-future'; title = 'Yakında'; }
+      else if (dayWon(iso)) { cls += ' is-won'; title = 'Çözüldü'; }
+      else if (dayFinished(iso)) { cls += ' is-lost'; title = 'Çözülemedi'; }
+      else if (dayPlayed(iso)) { cls += ' is-mid'; title = 'Yarım'; }
+      else if (n === today) { cls += ' is-today'; title = 'Bugün'; }
+      else if (n < START) { cls += ' is-void'; title = 'Yok'; }
+      else { cls += ' is-miss'; title = 'Oynanmadı'; }
+      if (n === today && cls.indexOf('is-today') < 0) cls += ' is-today';
+      cells.push('<div class="' + cls + '" title="' + title + '"><i></i><span>' + short[d.getUTCDay()] + '</span></div>');
+    }
+    var cap = play ? (play + ' günlük seri') : 'Seri yok';
+    return '<div class="week-wrap" role="img" aria-label="Bu hafta. ' + cap + '"><div class="week-head"><span>Bu hafta</span><span class="wh-st' + (play ? '' : ' is-zero') + '">' + cap + '</span></div><div class="week">' + cells.join('') + '</div></div>';
+  }
+  function homeStatsHTML(st) {
+    var play = st.play, cold = play === 0, left = msToMidnight(), soon = left < 3600000 ? ' is-soon' : '';
+    var flame = '<span class="si si-token">' + svgFlameB(cold) + '</span>';
+    var clock = '<span class="si si-token">' + ICON.clock.replace(/#2EE9C2/g, '#04221B') + '</span>';
+    return '<div class="stats"><button class="stat' + (cold ? ' is-cold' : '') + '" data-a="stats" style="text-align:left;color:inherit" aria-label="İstatistikler. Oynama serisi: ' + play + ' gün">' + flame + '<div><b id="streak">' + play + '</b><span>gün seri ›</span></div></button>' +
+      '<div class="stat stat-count' + soon + '">' + clock + '<div><span class="countdown-pill"><b class="countdown">' + fmtCountdown(left) + '</b></span><span>yeni kodlara</span></div></div></div>';
+  }
+  function shareApp() {
+    var url = shareURL() || SITE_URL;
+    var text = APP + ' — her gün yeni bir gizli kod.\nSen de dene:' + (url ? ' ' + url : '');
+    var mobileShare = !!(navigator.share && (IS_IOS || IS_ANDROID));
+    if (mobileShare) {
+      var payload = { title: APP, text: text };
+      if (url) payload.url = url;
+      navigator.share(payload).then(function () { toast('Paylaşıldı'); }, function (e) {
+        if (e && e.name === 'AbortError') return;
+        fallbackCopy(text);
+      });
+      return;
+    }
+    fallbackCopy(text);
+  }
+  function fitHomeScroll() {
+    var sc = document.querySelector('.screen .scroll');
+    if (!sc) return;
+    sc.classList.remove('no-overflow');
+    sc.style.overflowY = '';
+    void sc.offsetHeight;
+    if (sc.scrollHeight <= sc.clientHeight + 1) {
+      sc.classList.add('no-overflow');
+      sc.style.overflowY = 'hidden';
+      sc.scrollTop = 0;
+    } else {
+      sc.style.overflowY = 'auto';
+    }
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+  }
+  var aboutOpen = false, aboutOpening = false;
+  /* Yakında listesi değişince bu sayıyı artır; oyuncu ipucunu bir kez daha görür. */
+  var YAKINDA_REV = 1;
+  function yakindaUnseen() { return (S.lastSeenYakinda || 0) !== YAKINDA_REV; }
+  function markYakindaSeen() {
+    if ((S.lastSeenYakinda || 0) === YAKINDA_REV) return;
+    S.lastSeenYakinda = YAKINDA_REV;
+    save();
+    var logo = document.querySelector('.logo-btn');
+    if (!logo) return;
+    logo.classList.remove('has-yakinda-hint');
+    var extra = logo.querySelectorAll('.logo-hint-sweep, .logo-hint-dot');
+    for (var i = 0; i < extra.length; i++) extra[i].remove();
+  }
+  function aboutSheetHTML() {
+    return '<div class="modal-bg" id="about-sheet" data-a="closeAboutBg"><div class="modal about-sheet" role="dialog" aria-modal="true" aria-labelledby="about-title" onclick="event.stopPropagation()">' +
+      '<div class="about-mark" role="img" aria-label="' + APP + ' simgesi"></div>' +
+      '<h3 class="h" id="about-title">' + APP + '</h3>' +
+      '<p class="about-ver">sürüm ' + APP_VERSION + '</p>' +
+      '<div class="about-kicker">Yakında</div>' +
+      '<ul class="about-list">' +
+      '<li>Yeni günlük modlar<small>Usta, Zamanlı ve Uzun Kod sırada</small></li>' +
+      '<li>Pratik modu<small>Günlük kodlar bitince istediğin kadar oyna</small></li>' +
+      '<li>Arkadaşlarla oda<small>Aynı bulmacayı birlikte çözün, sonuçları karşılaştırın</small></li>' +
+      '<li>Yeni diller<small>Türkçe ve İngilizcenin yanına yenileri</small></li>' +
+      '</ul>' +
+      '<button class="share-app" data-a="shareApp" type="button">' + ICON.share.replace(/#F3F7F6/g, '#2EE9C2') + ' Oyunu arkadaşına gönder</button>' +
+      '<p class="about-privacy">Kayıt yalnızca bu cihazda tutulur. Hesap, reklam ve takip yoktur.</p>' +
+      '<button class="btn secondary mt12" data-a="closeAbout" type="button">Kapat</button>' +
+      '</div></div>';
+  }
+  function openAbout() {
+    if (aboutOpen || aboutOpening) return;
+    aboutOpening = true;
+    markYakindaSeen();
+    var logo = document.querySelector('.logo-btn');
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function show() {
+      if (aboutOpen) { aboutOpening = false; return; }
+      closeModal();
+      aboutOpen = true;
+      aboutOpening = false;
+      var wrap = document.createElement('div');
+      wrap.innerHTML = aboutSheetHTML();
+      document.body.appendChild(wrap.firstChild);
+      try { history.pushState({ about: 1 }, ''); } catch (e) { /* yoksay */ }
+    }
+    if (logo && !reduce) {
+      logo.classList.add('is-pop');
+      setTimeout(function () { logo.classList.remove('is-pop'); show(); }, 280);
+    } else show();
+  }
+  function closeAbout(fromPop) {
+    var el = document.getElementById('about-sheet');
+    if (el) el.remove();
+    if (!aboutOpen) return;
+    aboutOpen = false;
+    if (!fromPop) {
+      try {
+        if (history.state && history.state.about) history.back();
+      } catch (e) { /* yoksay */ }
+    }
+  }
   function wordmarkHTML(h) { return APP === 'KomboLock' ? '<span class="wordmark" role="img" aria-label="' + APP + '" style="height:' + h + 'px"></span>' : '<b>' + APP + '</b>'; }
 
   /* ---------- Tarih ---------- */
@@ -97,7 +231,7 @@
   var memoryStore = null, storageOK = true;
   function freshState() {
     return { v: 1, created: todayISO(), addedAck: false, standalone: false, tutorial: null, tutorialScore: null,
-      mini: null, days: {}, opened: {}, shares: 0, sharedGames: {}, hc: false, sound: true, haptics: true, maxDay: 0, seenNoteHint: false, seenPlayHint: false };
+      mini: null, days: {}, opened: {}, shares: 0, sharedGames: {}, hc: false, sound: true, haptics: true, maxDay: 0, seenNoteHint: false, seenPlayHint: false, lastSeenYakinda: 0 };
   }
   function parseState(raw) {
     try { var s = raw ? JSON.parse(raw) : null; return s && s.v === 1 ? s : null; } catch (e) { return null; }
@@ -133,6 +267,7 @@
     Object.keys(o.sharedGames || {}).forEach(function (k) { if (!S.sharedGames[k]) { S.sharedGames[k] = o.sharedGames[k]; changed = true; } });
     if ((o.shares || 0) > (S.shares || 0)) { S.shares = o.shares; changed = true; }
     ['addedAck', 'standalone', 'seenNoteHint', 'seenPlayHint'].forEach(function (k) { if (o[k] && !S[k]) { S[k] = true; changed = true; } });
+    if ((o.lastSeenYakinda || 0) > (S.lastSeenYakinda || 0)) { S.lastSeenYakinda = o.lastSeenYakinda; changed = true; }
     if (o.created && (!S.created || o.created < S.created)) S.created = o.created;
     return changed;
   }
@@ -1052,28 +1187,33 @@
 
   function screenHome() {
     var n = todayNum(), idx = dayIndex(n);
-    var sub = inTable(idx) ? plateHTML(idx + 1) : '';
-    var head = '<div class="home-head">' + LOGO + '<div class="t">' + wordmarkHTML(22) + (sub ? '<span>' + sub + '</span>' : '') + '</div>' +
+    var sub = inTable(idx) ? homeDayTag(idx + 1) : '';
+    var hint = yakindaUnseen();
+    var homeLogo = '<button type="button" class="logo logo-btn' + (hint ? ' has-yakinda-hint' : '') + '" data-a="about" aria-label="' + APP + ' hakkında">' +
+      (hint ? '<span class="logo-hint-sweep" aria-hidden="true"></span><span class="logo-hint-dot" aria-hidden="true"></span>' : '') +
+      '</button>';
+    var head = '<div class="home-head">' + homeLogo + '<div class="t">' + wordmarkHTML(22) + (sub ? '<span>' + sub + '</span>' : '') + '</div>' +
       '<button class="icon-btn" data-a="help" aria-label="Nasıl oynanır">' + ICON.help + '</button>' +
       '<button class="icon-btn" data-a="settings" aria-label="Ayarlar">' + ICON.gear + '</button></div>';
     var day;
     if (idx < 0) {
-      day = '<div class="card daycard"><div class="kicker">Yakında</div><div class="date">' + fmtDate(START) + '</div><p class="muted small">Günlük oyunlar bu tarihte başlıyor. O gün Klasik ve Tersine burada olacak.</p></div>';
+      day = '<div class="card daycard daycard-plus"><div class="kicker">Yakında</div><div class="date">' + fmtDate(START) + '</div><p class="muted small">Günlük oyunlar bu tarihte başlıyor. O gün Klasik ve Tersine burada olacak.</p></div>';
     } else if (idx >= DAYS) {
       day = '<div class="card daycard ended"><div class="kicker">Hepsi bitti</div><div class="date">Hepsini oynadın!</div><p class="muted small">Şu an yayınlanmış tüm kodları bitirdin. Yeni kodlar için uygulamayı güncelle' + (IS_NATIVE ? ' (Google Play).' : ': kapatıp ana ekran simgesinden yeniden aç.') + '</p></div>';
     } else {
-      day = '<div class="card daycard"><div class="kicker">Günün oyunları</div><div class="date">' + fmtDate(n) + '</div><div class="small muted" style="margin-bottom:14px">' + weekday(n) + '</div>' +
+      day = '<div class="card daycard daycard-plus"><div class="kicker">Günün oyunları</div><div class="date">' + fmtDate(n) + '</div><div class="small muted" style="margin-bottom:14px">' + weekday(n) + '</div>' +
         modeRow('klasik', idx) + '<div class="divider" style="margin:14px 0"></div>' + modeRow('tersine', idx) + '</div>';
     }
     var st = streaks();
-    var stats = '<div class="stats"><button class="stat" data-a="stats" style="text-align:left;color:inherit" aria-label="İstatistikler. Oynama serisi: ' + st.play + ' gün"><span class="si">' + ICON.flame + '</span><div><b id="streak">' + st.play + '</b><span>gün seri ›</span></div></button>' +
-      '<div class="stat"><span class="si" style="background:var(--accent-soft)">' + ICON.clock + '</span><div><b class="countdown" style="font-size:18px">' + fmtCountdown(msToMidnight()) + '</b><span>yeni kodlara</span></div></div></div>';
+    var stats = homeStatsHTML(st);
+    var bottom = '<div class="home-fill"></div><div class="home-bottom">' + weekStripHTML(st.play) +
+      '<button class="share-app" type="button" data-a="shareApp">' + ICON.share.replace(/#F3F7F6/g, '#2EE9C2') + ' Arkadaşına gönder</button></div>';
     var warn = (!IS_NATIVE && !S.standalone && !isStandalone()) ? '<button class="explain" style="width:100%;text-align:left;margin-top:12px" data-a="install"><b>Ana ekrandan açmıyorsun.</b> Kaydın kaybolmasın diye oyunu ana ekrandaki simgeden aç. Nasıl? →</button>' : '';
     var warmup = (!S.mini || S.mini.status === 'playing') ? '<button class="linkbtn" style="display:block;margin:10px auto 0" data-a="playMini">Isınma oyunu: Mini →</button>' : '';
     var clk = clockSuspect() ? '<div class="warnbox"><b>Telefonunun saati yanlış görünüyor.</b> Oyun doğru güne göre çalışıyor; bugünün kodları ve serin bundan etkilenmez.</div>' : '';
     var store = storageOK ? '' : '<div class="warnbox">Bu tarayıcı kayıt tutmaya izin vermiyor (gizli sekme olabilir). Oyunlar kapatınca silinir.</div>';
-    return '<div class="screen">' + head + '<div class="scroll">' + store + clk + day + stats + warn +
-      warmup +
+    return '<div class="screen">' + head + '<div class="scroll home-scroll">' + store + clk + day + stats + warn +
+      warmup + bottom +
       '</div></div>';
   }
 
@@ -1178,6 +1318,7 @@
     ui.reveal = -1; // açılış animasyonu yalnızca bir kez oynar
     if (route.name === 'result') mountCardPreview(route.ctx);
     fitBoard();
+    fitHomeScroll();
   }
   function fitBoard() {
     var bw = $('#bw'), board = $('#board'); if (!bw || !board) return;
@@ -1313,6 +1454,10 @@
       case 'viewBoard': go('game', { ctx: route.ctx }); break;
       case 'play': play(el.dataset.v); break;
       case 'share': doShare(route.ctx, false); break;
+      case 'shareApp': shareApp(); break;
+      case 'about': openAbout(); break;
+      case 'closeAbout': closeAbout(false); break;
+      case 'closeAboutBg': if (el === document.getElementById('about-sheet')) closeAbout(false); break;
       case 'copyShare': doShare(route.ctx, true); break;
       case 'report': copyText(buildReport()).then(function (ok) { if (ok) toast('Rapor kopyalandı'); else showTextModal('Rapor', buildReport(), null); }); break;
       case 'toggleHC': S.hc = !S.hc; save(); render(); break;
@@ -1335,13 +1480,15 @@
       onAction(el.dataset.a, el);
     });
     document.addEventListener('keydown', function (e) {
+      if (aboutOpen && (e.key === 'Escape' || e.key === 'Backspace' || e.key === 'GoBack')) { e.preventDefault(); closeAbout(false); return; }
       if (route.name !== 'game' || e.metaKey || e.ctrlKey || e.altKey) return;
       var spec = specFor(route.ctx);
       if (/^[1-8]$/.test(e.key) && +e.key <= spec.symbols) { addSymbol(+e.key - 1); e.preventDefault(); }
       else if (e.key === 'Backspace') { delSymbol(); e.preventDefault(); }
       else if (e.key === 'Enter') { submit(); e.preventDefault(); }
     });
-    window.addEventListener('resize', fitBoard);
+    window.addEventListener('resize', function () { fitBoard(); fitHomeScroll(); });
+    window.addEventListener('popstate', function () { if (aboutOpen) closeAbout(true); });
     var lastDay = todayNum();
     function checkDay() {
       syncDay();
@@ -1353,8 +1500,10 @@
       }
     }
     setInterval(function () {
-      var cds = document.querySelectorAll('.countdown'), txt = fmtCountdown(msToMidnight());
+      var left = msToMidnight(), cds = document.querySelectorAll('.countdown'), txt = fmtCountdown(left);
       for (var i = 0; i < cds.length; i++) cds[i].textContent = txt;
+      var wrap = document.querySelector('.stat-count');
+      if (wrap) wrap.classList.toggle('is-soon', left < 3600000);
       checkDay();
     }, 1000);
     setInterval(function () { if (document.visibilityState === 'visible') probeClock().then(checkDay); }, 300000);
